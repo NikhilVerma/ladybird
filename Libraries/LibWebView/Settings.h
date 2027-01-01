@@ -9,6 +9,7 @@
 #include <AK/Array.h>
 #include <AK/HashMap.h>
 #include <AK/HashTable.h>
+#include <AK/JsonValue.h>
 #include <AK/Noncopyable.h>
 #include <AK/Optional.h>
 #include <AK/Platform.h>
@@ -206,6 +207,8 @@ public:
     virtual void mcp_allow_navigate_changed() { }
     virtual void mcp_allow_interact_changed() { }
     virtual void mcp_allow_evaluate_changed() { }
+    // The access level, a grant other than the three above, or a list of sites.
+    virtual void mcp_rules_changed() { }
     virtual void languages_changed() { }
     virtual void appearance_changed() { }
     virtual void content_settings_changed() { }
@@ -285,6 +288,20 @@ public:
     void set_mcp_allow_interact(bool);
     bool mcp_allow_evaluate() const { return m_mcp_allow_evaluate; }
     void set_mcp_allow_evaluate(bool);
+
+    // Whether agents may act at all. While they may not, no grant to act counts.
+    bool mcp_control() const { return m_mcp_control; }
+    bool mcp_read_content() const { return m_mcp_read_content; }
+    bool mcp_read_screenshots() const { return m_mcp_read_screenshots; }
+    bool mcp_read_cookies() const { return m_mcp_read_cookies; }
+    bool mcp_write_cookies() const { return m_mcp_write_cookies; }
+    // The hosts that agents may not use, and, if there are any, the only hosts that they may use. A host stands for its
+    // subdomains too.
+    Vector<String> const& mcp_blocked_sites() const { return m_mcp_blocked_sites; }
+    Vector<String> const& mcp_allowed_sites() const { return m_mcp_allowed_sites; }
+    // Sets the rule that the key names to the JSON value, as the settings file holds it: mcpAccessLevel ("readOnly" or
+    // "control"), mcpReadContent, mcpReadScreenshots, mcpReadCookies, mcpWriteCookies, mcpBlockedSites, mcpAllowedSites.
+    void set_mcp_rule(StringView key, JsonValue const&);
 
     Vector<String> const& languages() const { return m_languages; }
 
@@ -389,6 +406,13 @@ private:
     bool m_mcp_allow_navigate { false };
     bool m_mcp_allow_interact { false };
     bool m_mcp_allow_evaluate { false };
+    bool m_mcp_control { false };
+    bool m_mcp_read_content { true };
+    bool m_mcp_read_screenshots { true };
+    bool m_mcp_read_cookies { false };
+    bool m_mcp_write_cookies { false };
+    Vector<String> m_mcp_blocked_sites;
+    Vector<String> m_mcp_allowed_sites;
     Vector<String> m_languages;
     bool m_translation_prefers_higher_quality { false };
     Appearance m_appearance;

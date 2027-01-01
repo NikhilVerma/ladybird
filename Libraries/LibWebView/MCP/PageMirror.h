@@ -8,6 +8,7 @@
 
 #include <AK/Error.h>
 #include <AK/Function.h>
+#include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/String.h>
@@ -117,11 +118,11 @@ public:
     static String url_for_agents(URL::URL);
     static StringView page_content_closing_line() { return "</page-content>"sv; }
 
-    // A ref such as "e12" names a node of a document this mirror has printed. Refs are short forms of node IDs. Each
-    // process the tab has had a document in has a range of refs of its own, so a ref never names a node of a
-    // document other than the one it was printed for.
-    // NB: Two documents can give the same number to different nodes. So a ref is good only while the tab shows the
-    //     document that refs were last printed for: until then, node_id_for_ref() answers with an ID that no tree has.
+    // A ref such as "e12" names a node of a document this mirror has printed. The mirror numbers the nodes as it
+    // prints them, and gives no number twice, so a ref never names a node of a document other than the one it was
+    // printed for.
+    // NB: A ref is good only while the tab shows the document that refs were last printed for: until then,
+    //     node_id_for_ref() answers with an ID that no tree has.
     String ref_for(i64 node_id) const;
     Optional<i64> node_id_for_ref(StringView) const;
     static constexpr i64 id_of_no_node = -1;
@@ -145,8 +146,12 @@ private:
     // The document the tree held is of, and the one that a refresh under way asked.
     Optional<Web::HTML::CrossProcessId> m_tree_document;
     Optional<Web::HTML::CrossProcessId> m_refresh_document;
-    // The processes that refs have been printed for, in the order of their ranges.
-    mutable Vector<i64> m_ref_prefixes;
+    // The nodes that have a ref, in the order of their refs, the first of which has the number m_first_ref.
+    mutable Vector<i64> m_node_of_ref;
+    mutable HashMap<i64, u64> m_ref_of_node;
+    mutable u64 m_first_ref { 1 };
+    void forget_refs() const;
+    void will_print_refs() const;
     // The document that refs were printed for last. A ref means a node of that document alone.
     mutable Optional<Web::HTML::CrossProcessId> m_refs_document;
 };

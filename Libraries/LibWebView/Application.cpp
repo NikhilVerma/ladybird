@@ -688,9 +688,9 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
     });
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
-        .help_string = "What MCP clients may do, in place of the settings: a list of read, navigate, interact, evaluate",
+        .help_string = "What MCP clients may do, in place of the grants in the settings: a list of read-content, read-screenshots, read-cookies, navigate, interact, evaluate, write-cookies. \"read\" stands for read-content and read-screenshots. The sites blocked or allowed for agents in the settings still apply",
         .long_name = "mcp-allow",
-        .value_name = "tier,...",
+        .value_name = "grant,...",
         .accept_value = [&](StringView value) {
             mcp_allowed_tiers = ByteString { value };
             return true;

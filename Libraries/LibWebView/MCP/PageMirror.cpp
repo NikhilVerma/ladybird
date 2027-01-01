@@ -29,9 +29,15 @@ static constexpr size_t longest_name_of_a_container_in_code_points = 40;
 // What one snapshot may cost the browser, however large the page is and whatever it says of itself.
 static constexpr size_t most_nodes_visited_per_snapshot = 400000;
 static constexpr size_t most_bytes_per_snapshot = 8 * MiB;
-// A ref is a node's number within its process, plus this much for each further process the tab has had a document in.
-static constexpr i64 ref_numbers_per_process = 100000000;
-static constexpr size_t most_processes_with_short_refs = 40;
+// The refs that a tab holds at once. Past that many, the refs start over at a number that none has had.
+static constexpr size_t most_refs_held = 1000000;
+// The outline of the controls keeps a text that stands beside them, such as the points of a story or the text of a
+// row, where the block it is in has no more text than this: more is prose, which the text mode is for.
+static constexpr size_t longest_text_of_a_block_beside_controls_in_code_points = 200;
+static constexpr size_t most_bytes_of_text_beside_controls = 2500;
+// An outline with no more lines than this says too little of a page, so the text of the page goes with it.
+static constexpr size_t most_lines_of_a_thin_outline = 2;
+static constexpr size_t longest_block_text_to_search_in_bytes = 8000;
 
 static bool is_space(u32 code_point)
 {
@@ -154,10 +160,6 @@ static bool is_block(AccessibilityNodeData const& node)
     return !node.display.is_empty() && !node.display.starts_with("inline"sv) && node.display != "contents"sv;
 }
 
-// NB: A node's ID is its DOM node's: the number of its process in the upper half, and a number that the process gives
-//     each node once in the lower half. Refs leave the process out, which keeps them short.
-static constexpr i64 node_id_prefix_mask = ~static_cast<i64>(NumericLimits<u32>::max());
-
 String SnapshotLine::indented() const
 {
     StringBuilder builder;
@@ -188,16 +190,44 @@ public:
     {
         visit(start_id, 0, {}, start_id != m_tree.root_id());
 
+        // A text that only says the name of a control again, as a label does, says nothing new.
+        HashTable<String> names_of_controls;
+        if (m_options.mode == SnapshotOptions::Mode::Interactive) {
+            for (auto const& entry : m_entries) {
+                if (!entry.is_text && !entry.name.is_empty())
+                    names_of_controls.set(entry.name);
+            }
+        }
+
         Vector<SnapshotLine> lines;
         lines.ensure_capacity(m_entries.size());
         for (auto& entry : m_entries) {
+
             if (!entry.is_text) {
                 lines.unchecked_append(SnapshotLine { entry.depth, move(entry.text), entry.node_id });
+                continue;
+            }
+            if (entry.keeps_line_breaks && m_options.mode == SnapshotOptions::Mode::Text) {
+                // The lines of preformatted text stay lines, with what they are indented by.
+                for (auto line : entry.raw_text.string_view().split_view('\n')) {
+                    auto without_end = line.trim_whitespace(TrimMode::Right);
+                    if (!without_end.is_whitespace())
+                        lines.append(SnapshotLine { 0, neutralize_markers(MUST(MUST(String::from_utf8(without_end)).replace("\t"sv, "    "sv, ReplaceMode::All))), entry.node_id });
+                }
                 continue;
             }
             auto text = collapse_whitespace(entry.raw_text.string_view());
             if (text.is_empty())
                 continue;
+            if (m_options.mode == SnapshotOptions::Mode::Interactive) {
+                if (text == entry.parent_name || names_of_controls.contains(text) || !is_text_beside_controls(entry, text))
+                    continue;
+                m_bytes_of_text_beside_controls += text.bytes().size();
+                if (m_bytes_of_text_beside_controls > most_bytes_of_text_beside_controls)
+                    continue;
+                lines.unchecked_append(SnapshotLine { entry.depth, MUST(String::formatted("text {}", quoted(text))), entry.node_id });
+                continue;
+            }
             if (m_options.mode == SnapshotOptions::Mode::Text) {
                 StringBuilder builder;
                 // NB: The page says what level a heading has, and it can say any number.
@@ -263,7 +293,9 @@ public:
     String line_for(AccessibilityNodeData const& node, String const& name, bool always_with_ref)
     {
         StringBuilder builder;
-        if (node.is_password && is_wrapper_role(node))
+        // NB: A field for a password, a date or a time has no role of its own, and neither has an element that the page
+        //     made editable. Each is a field that takes text.
+        if ((node.is_password || node.is_editable) && is_wrapper_role(node))
             builder.append("textbox"sv);
         else if (node.role.is_empty())
             builder.append("generic"sv);
@@ -285,7 +317,7 @@ public:
         if (node.is_password) {
             // NB: The value of a password field is never printed, not even its length.
             builder.append(" password"sv);
-        } else if (!details.value.is_empty() && !is_wrapper_role(node)) {
+        } else if (!details.value.is_empty() && (!is_wrapper_role(node) || node.is_editable)) {
             builder.appendff(" value={}", quoted(collapse_whitespace(details.value, longest_name_in_code_points)));
         } else if (details.value_numeric.has_value()) {
             builder.appendff(" value={}", *details.value_numeric);
@@ -362,8 +394,75 @@ private:
         bool is_text { false };
         StringBuilder raw_text;
         String parent_name;
+        // The name that the line of a node prints.
+        String name;
         i32 heading_level { 0 };
+        // The block that a text is in, as an index into m_blocks.
+        Optional<size_t> block;
+        bool keeps_line_breaks { false };
     };
+
+    // What the outline of the controls needs to know of a block to tell whether its text stands beside controls.
+    struct Block {
+        Optional<size_t> parent;
+        size_t text_length_in_code_points { 0 };
+        bool holds_a_control { false };
+    };
+
+    bool is_text_beside_controls(Entry const& entry, StringView text) const
+    {
+        if (!entry.block.has_value())
+            return false;
+        auto const& block = m_blocks[*entry.block];
+        if (block.text_length_in_code_points > longest_text_of_a_block_beside_controls_in_code_points)
+            return false;
+        if (!block.holds_a_control && !(block.parent.has_value() && m_blocks[*block.parent].holds_a_control))
+            return false;
+        // A separator between two links says nothing.
+        for (auto code_point : Utf8View { text }) {
+            if (is_ascii_alphanumeric(code_point) || code_point >= 0x80)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether a node holds anything to read or to see: a text, or an element that has a role, such as an image.
+    bool has_content(AccessibilityNodeData const& node) const
+    {
+        for (auto child_id : node.child_ids) {
+            auto const* child = m_tree.node(child_id);
+            if (!child)
+                continue;
+            if (is_text_leaf(*child) ? !child->name.bytes_as_string_view().is_whitespace() : (!is_wrapper_role(*child) || !child->name.is_empty() || has_content(*child)))
+                return true;
+        }
+        return false;
+    }
+
+    // Whether the line breaks of a text leaf are the page's own, as in a pre element: every one of them ends a line
+    // that the page renders.
+    static bool keeps_line_breaks(AccessibilityNodeData const& node)
+    {
+        if (!node.name.contains('\n'))
+            return false;
+        auto line_starts = node.text_geometry->line_break_character_offsets();
+        if (line_starts.size() < 2)
+            return false;
+        size_t index = 0;
+        size_t next_line = 1;
+        auto code_points = Utf8View { node.name.bytes_as_string_view() };
+        auto length = code_points.length();
+        for (auto code_point : code_points) {
+            ++index;
+            if (code_point != '\n' || index >= length)
+                continue;
+            while (next_line < line_starts.size() && static_cast<size_t>(line_starts[next_line]) < index)
+                ++next_line;
+            if (next_line >= line_starts.size() || static_cast<size_t>(line_starts[next_line]) != index)
+                return false;
+        }
+        return true;
+    }
 
     bool is_in_region(AccessibilityNodeData const& node) const
     {
@@ -420,10 +519,19 @@ private:
         }
 
         auto block = is_block(*node);
-        if (block)
+        auto outer_block = m_current_block;
+        if (block) {
             m_text_is_broken = true;
+            m_blocks.append(Block { outer_block, 0, false });
+            m_current_block = m_blocks.size() - 1;
+        }
 
         auto print = prints(*node);
+        // A bare element that a page listens for clicks on, with nothing in it and nothing beside it to tell what it
+        // is for, is no line: an agent has nothing to choose it by.
+        if (print && is_wrapper_role(*node) && node->name.is_empty() && !node->is_editable && !node->is_password && node->heading_level == 0
+            && !is_landmark(*node) && !is_dialog(*node) && !is_announcement(*node) && !has_content(*node) && nearby_text(*node).is_empty())
+            print = false;
         auto dropped_when_empty = print && is_dropped_when_empty(*node);
         // A node that holds others is in the region whenever one of them is.
         if (print && !dropped_when_empty && !is_scope_root && !is_in_region(*node))
@@ -440,10 +548,25 @@ private:
             entry.depth = depth;
             entry.node_id = node_id;
             entry.text = line_for(*node, name, false);
+            entry.name = name;
             m_bytes += entry.text.bytes().size();
             m_entries.append(move(entry));
             m_text_is_broken = true;
+            if (is_actionable(*node)) {
+                // NB: A control stands beside the text of the block it is in, and of the block around that one: the
+                //     cells of a row are blocks, and the number in one cell belongs to the link in the next.
+                if (m_current_block.has_value()) {
+                    auto& nearest = m_blocks[*m_current_block];
+                    nearest.holds_a_control = true;
+                    if (nearest.parent.has_value())
+                        m_blocks[*nearest.parent].holds_a_control = true;
+                }
+            }
         }
+        // The text inside a node that is named by it is in its line already.
+        auto names_its_text = print && !name.is_empty() && (is_actionable(*node) || node->heading_level > 0 || node->role == "heading"sv);
+        if (names_its_text)
+            ++m_depth_in_named_nodes;
 
         static constexpr Array items { "link"sv, "listitem"sv, "button"sv, "cell"sv, "gridcell"sv, "columnheader"sv, "rowheader"sv, "option"sv, "tab"sv, "menuitem"sv };
         auto is_item = is_one_of(node->role, items);
@@ -462,6 +585,10 @@ private:
         }
         if (is_item)
             m_text_crossed_an_item = true;
+        if (names_its_text)
+            --m_depth_in_named_nodes;
+        if (block)
+            m_current_block = outer_block;
         if (in_select)
             --m_select_depth;
         if (is_heading)
@@ -475,8 +602,27 @@ private:
 
     void visit_text_leaf(AccessibilityNodeData const& node, size_t depth, String const& parent_name)
     {
-        if (m_options.mode == SnapshotOptions::Mode::Interactive || !is_in_region(node))
+        if (m_options.mode == SnapshotOptions::Mode::Interactive) {
+            // NB: How much text a block has says whether it is prose, so all of it counts, wherever it is.
+            if (m_current_block.has_value())
+                m_blocks[*m_current_block].text_length_in_code_points += Utf8View { node.name.bytes_as_string_view() }.length();
+            if (m_depth_in_named_nodes > 0 || m_select_depth > 0)
+                return;
+        }
+        if (!is_in_region(node))
             return;
+        if (m_options.mode == SnapshotOptions::Mode::Text && keeps_line_breaks(node)) {
+            Entry entry;
+            entry.depth = depth;
+            entry.node_id = node.id;
+            entry.is_text = true;
+            entry.keeps_line_breaks = true;
+            entry.raw_text.append(node.name);
+            m_bytes += node.name.bytes().size();
+            m_entries.append(move(entry));
+            m_text_is_broken = true;
+            return;
+        }
         // Adjacent text leaves read as one text.
         if (!m_text_is_broken && !m_entries.is_empty() && m_entries.last().is_text && m_entries.last().depth == depth) {
             // The texts of two items in a row, such as two links of a menu, are two words.
@@ -501,6 +647,7 @@ private:
         entry.is_text = true;
         entry.parent_name = parent_name;
         entry.heading_level = m_heading_level;
+        entry.block = m_current_block;
         entry.raw_text.append(node.name);
         m_bytes += node.name.bytes().size();
         m_entries.append(move(entry));
@@ -622,7 +769,12 @@ private:
             else
                 builder.append(url->origin().serialize());
         }
-        builder.append(url->serialize_path());
+        // NB: The query is left out to keep lines short. A link whose path then says nothing, since it is the site's
+        //     root or the page itself, has a target that the line cannot tell, so it tells none.
+        auto path = url->serialize_path();
+        if (builder.is_empty() && (url->query().has_value() || url->fragment().has_value()) && (path == "/"sv || (m_page_url.has_value() && path == m_page_url->serialize_path())))
+            return {};
+        builder.append(path);
         return neutralize_markers(collapse_whitespace(builder.string_view(), longest_name_in_code_points));
     }
 
@@ -639,6 +791,10 @@ private:
     // Whether an item such as a link or a list item started or ended since the last text leaf.
     bool m_text_crossed_an_item { false };
     size_t m_select_depth { 0 };
+    size_t m_depth_in_named_nodes { 0 };
+    Vector<Block> m_blocks;
+    Optional<size_t> m_current_block;
+    size_t m_bytes_of_text_beside_controls { 0 };
     i32 m_heading_level { 0 };
     size_t m_nodes_visited { 0 };
     size_t m_bytes { 0 };
@@ -865,23 +1021,34 @@ void PageMirror::did_receive_delta(u64 base_sequence, u64 sequence, EncodedAcces
     did_change();
 }
 
-// NB: The same number names another node in another process. So each process the tab has had a document in gets a
-//     range of ref numbers of its own, and a ref from before a change of process names no node of the new one.
+// NB: A ref is a small number that the mirror gives a node the first time it prints the node, so that refs stay
+//     short whatever the page and however many pages the tab has shown. The numbers go on from one document to the
+//     next and are never given twice, so a ref of an earlier document names nothing in a later one.
 String PageMirror::ref_for(i64 node_id) const
 {
-    auto prefix = node_id & node_id_prefix_mask;
-    auto number = node_id & ~node_id_prefix_mask;
-    if (number >= ref_numbers_per_process)
-        return MUST(String::formatted("e{}", node_id));
-    auto index = m_ref_prefixes.find_first_index(prefix);
-    if (!index.has_value()) {
-        // NB: Whole node IDs start above the ranges of this many processes, so a ref stays unambiguous.
-        if (m_ref_prefixes.size() >= most_processes_with_short_refs)
-            return MUST(String::formatted("e{}", node_id));
-        m_ref_prefixes.append(prefix);
-        index = m_ref_prefixes.size() - 1;
-    }
-    return MUST(String::formatted("e{}", static_cast<i64>(*index) * ref_numbers_per_process + number));
+    if (auto number = m_ref_of_node.get(node_id); number.has_value())
+        return MUST(String::formatted("e{}", *number));
+    if (m_node_of_ref.size() >= most_refs_held)
+        forget_refs();
+    m_node_of_ref.append(node_id);
+    auto number = m_first_ref + m_node_of_ref.size() - 1;
+    m_ref_of_node.set(node_id, number);
+    return MUST(String::formatted("e{}", number));
+}
+
+void PageMirror::forget_refs() const
+{
+    m_first_ref += m_node_of_ref.size();
+    m_node_of_ref.clear();
+    m_ref_of_node.clear();
+}
+
+// The refs printed from here on are of the document held. Those of another document are gone.
+void PageMirror::will_print_refs() const
+{
+    if (m_refs_document != m_tree_document)
+        forget_refs();
+    m_refs_document = m_tree_document;
 }
 
 Optional<i64> PageMirror::node_id_for_ref(StringView ref) const
@@ -891,17 +1058,15 @@ Optional<i64> PageMirror::node_id_for_ref(StringView ref) const
         ref = ref.substring_view(1, ref.length() - 2);
     if (!ref.starts_with('e'))
         return {};
-    auto number = ref.substring_view(1).to_number<i64>();
-    if (!number.has_value() || *number < 0)
+    auto number = ref.substring_view(1).to_number<u64>();
+    if (!number.has_value())
         return {};
     // No ref was printed for the document that the tab shows now, so the ref is of a document that is gone.
     if (!m_tree_document.has_value() || m_refs_document != m_tree_document)
         return id_of_no_node;
-    auto index = static_cast<size_t>(*number / ref_numbers_per_process);
-    // A number past every range is a whole node ID, or names nothing.
-    if (index >= m_ref_prefixes.size())
-        return number;
-    return m_ref_prefixes[index] | (*number % ref_numbers_per_process);
+    if (*number < m_first_ref || *number - m_first_ref >= m_node_of_ref.size())
+        return id_of_no_node;
+    return m_node_of_ref[*number - m_first_ref];
 }
 
 String PageMirror::stale_ref_message(StringView ref)
@@ -957,8 +1122,7 @@ ErrorOr<Vector<SnapshotLine>, SnapshotError> PageMirror::snapshot_lines(Snapshot
             return SnapshotError { stale_ref_message(*options.scope == id_of_no_node ? "of an earlier page"_string : ref_for(*options.scope)) };
         start_id = *options.scope;
     }
-    // The refs printed from here on are of the document held.
-    m_refs_document = m_tree_document;
+    will_print_refs();
 
     Renderer renderer { *this, options, options.region == SnapshotOptions::Region::Viewport ? viewport_of(*view) : Optional<Gfx::IntRect> {}, view->url() };
     auto lines = renderer.render(start_id);
@@ -1007,10 +1171,30 @@ ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& 
             add_kind(links, "link"sv, "links"sv);
             add_kind(controls, "other control"sv, "other controls"sv);
             auto more = whole_page_lines.size() - lines.size();
+            // NB: The note says what the viewport is, so that what the lines below are of is plain: everything a
+            //     part of which is in that rectangle of the page.
+            StringBuilder where;
+            if (auto view = ViewImplementation::find_view_by_id(m_view_id); view.has_value() && m_tree->root()) {
+                auto viewport = viewport_of(*view);
+                auto page = m_tree->bounds_in_viewport(*m_tree->root());
+                if (viewport.has_value() && !page.is_empty())
+                    where.appendff("the viewport shows {} by {} px, from {} px down a page {} px high; ", viewport->width(), viewport->height(), max(0, -page.y()), page.height());
+            }
             if (kinds.is_empty())
-                notes.append(MUST(String::formatted("--- {} more lines outside the viewport: page_read region=\"page\" ---", more)));
+                notes.append(MUST(String::formatted("--- {}{} more lines outside the viewport: page_read region=\"page\" ---", where.string_view(), more)));
             else
-                notes.append(MUST(String::formatted("--- {} more lines outside the viewport ({}): page_read region=\"page\" ---", more, kinds.string_view())));
+                notes.append(MUST(String::formatted("--- {}{} more lines outside the viewport ({}): page_read region=\"page\" ---", where.string_view(), more, kinds.string_view())));
+        }
+    }
+
+    // An outline of the controls says next to nothing of a page that has next to none, such as a page of plain text
+    // or of JSON. The text of the page then goes with it.
+    if (options.mode == SnapshotOptions::Mode::Interactive && lines.size() <= most_lines_of_a_thin_outline) {
+        auto text_options = options;
+        text_options.mode = SnapshotOptions::Mode::Text;
+        if (auto text_lines = snapshot_lines(text_options); !text_lines.is_error() && text_lines.value().size() > lines.size()) {
+            notes.append("--- the page has next to nothing to act on, so its text follows, as page_read mode=\"text\" gives it ---"_string);
+            lines.extend(text_lines.release_value());
         }
     }
 
@@ -1048,7 +1232,7 @@ String PageMirror::find_text(StringView query, Optional<StringView> role, size_t
     auto view = ViewImplementation::find_view_by_id(m_view_id);
     if (!has_tree())
         return "the page has no content to read yet: call page_find again"_string;
-    m_refs_document = m_tree_document;
+    will_print_refs();
     SnapshotOptions options;
     options.mode = SnapshotOptions::Mode::Full;
     options.region = SnapshotOptions::Region::Page;
@@ -1067,6 +1251,57 @@ String PageMirror::find_text(StringView query, Optional<StringView> role, size_t
         return text.contains(query, CaseSensitivity::CaseInsensitive);
     };
 
+    // NB: A sentence is often several text leaves, with a link or an emphasis between them. So a text is searched and
+    //     printed as the whole text of the block it is in, once for the block.
+    HashMap<i64, String> block_texts;
+    HashTable<i64> blocks_matched;
+    auto block_of = [&](AccessibilityNodeData const& text_leaf) {
+        auto const* block = m_tree->node(text_leaf.parent_id);
+        while (block && !is_block(*block) && m_tree->node(block->parent_id) && block->id != m_tree->root_id())
+            block = m_tree->node(block->parent_id);
+        return block;
+    };
+    Function<void(AccessibilityNodeData const&, StringBuilder&)> collect_block_text = [&](AccessibilityNodeData const& node, StringBuilder& text) {
+        if (node.is_password || text.length() > longest_block_text_to_search_in_bytes)
+            return;
+        for (auto child_id : node.child_ids) {
+            auto const* child = m_tree->node(child_id);
+            if (!child)
+                continue;
+            if (is_text_leaf(*child))
+                text.append(child->name);
+            else if (!is_block(*child) || child->child_ids.is_empty())
+                collect_block_text(*child, text);
+            else
+                text.append(' ');
+        }
+    };
+    auto text_of_block = [&](AccessibilityNodeData const& block) -> String const& {
+        return block_texts.ensure(block.id, [&] {
+            StringBuilder text;
+            collect_block_text(block, text);
+            return collapse_whitespace(text.string_view());
+        });
+    };
+    // The part of a long text around the place that matches.
+    auto excerpt_of = [&](String const& text) {
+        auto bytes = text.bytes_as_string_view();
+        static constexpr size_t most_bytes_around = 160;
+        if (bytes.length() <= most_bytes_around * 2)
+            return text;
+        size_t position = 0;
+        while (position < bytes.length() && !bytes.substring_view(position).starts_with(query, CaseSensitivity::CaseInsensitive))
+            ++position;
+        auto start = position > most_bytes_around ? position - most_bytes_around : 0;
+        auto end = min(bytes.length(), position + query.length() + most_bytes_around);
+        auto is_inside_a_character = [&](size_t index) { return index < bytes.length() && (static_cast<u8>(bytes[index]) & 0xC0) == 0x80; };
+        while (start > 0 && is_inside_a_character(start))
+            --start;
+        while (end < bytes.length() && is_inside_a_character(end))
+            ++end;
+        return MUST(String::formatted("{}{}{}", start > 0 ? "..."sv : ""sv, bytes.substring_view(start, end - start), end < bytes.length() ? "..."sv : ""sv));
+    };
+
     Function<void(i64, i64, bool)> visit = [&](i64 node_id, i64 element_id, bool ancestor_matched) {
         auto const* node = m_tree->node(node_id);
         if (!node)
@@ -1076,7 +1311,13 @@ String PageMirror::find_text(StringView query, Optional<StringView> role, size_t
         auto matched = false;
         if (node_id != m_tree->root_id() && (!role.has_value() || node->role == *role || (text_leaf && *role == "text"sv))) {
             if (text_leaf) {
-                matched = !ancestor_matched && contains_query(node->name);
+                auto const* block = block_of(*node);
+                if (!ancestor_matched && block && !blocks_matched.contains(block->id) && contains_query(text_of_block(*block))) {
+                    matched = true;
+                    blocks_matched.set(block->id);
+                } else if (!block) {
+                    matched = !ancestor_matched && contains_query(node->name);
+                }
             } else {
                 auto const& details = *node->details;
                 matched = contains_query(node->name) || contains_query(details.description) || (!node->is_password && contains_query(details.value));
@@ -1086,7 +1327,9 @@ String PageMirror::find_text(StringView query, Optional<StringView> role, size_t
         String line;
         auto is_context = !text_leaf && (is_landmark(*node) || is_dialog(*node) || node->heading_level > 0);
         if (matched || is_context) {
-            if (text_leaf)
+            if (auto const* block = text_leaf ? block_of(*node) : nullptr)
+                line = MUST(String::formatted("text {} [{}]", quoted(excerpt_of(text_of_block(*block))), ref_for(block->id)));
+            else if (text_leaf)
                 line = MUST(String::formatted("text {} [{}]", quoted(collapse_whitespace(node->name, longest_name_in_code_points)), ref_for(element_id)));
             else
                 line = renderer.line_for(*node, renderer.name_of(*node), matched);

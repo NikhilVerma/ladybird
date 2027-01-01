@@ -18,6 +18,24 @@
     </form>
     <h2 id="result"></h2>
     <a href="/second.html?source=registration">Continue</a>
+    <p>The terms of this registration are long and are prose, which the outline of the controls leaves to the text mode: nothing in them can be clicked, and an agent that wants to read them asks for the text of the page, where every sentence of them is printed in full, including this one.</p>
+    <form id="more">
+        <label>Date <input name="date" type="date" value="2027-01-02"></label>
+        <label>Time <input name="time" type="time" value="12:30"></label>
+        <label>Month <input name="month" type="month" value="2027-01"></label>
+        <label>Week <input name="week" type="week" value="2027-W01"></label>
+        <label>Moment <input name="moment" type="datetime-local" value="2027-01-02T12:30"></label>
+        <label>Count <input name="count" type="number" value="7"></label>
+        <label>Level <input name="level" type="range" value="40"></label>
+        <label>Color <input name="color" type="color" value="#ff0000"></label>
+        <label>Upload <input name="upload" type="file"></label>
+        <label>Find <input name="find" type="search" value="needle"></label>
+        <label>Site <input name="site" type="url" value="https://example.org/"></label>
+        <label>Phone <input name="phone" type="tel" value="555"></label>
+        <label>Mail <input name="mail" type="email" value="a@example.org"></label>
+        <input name="token" type="hidden" value="hidden-token-4471">
+        <input name="bare" type="time">
+    </form>
 </main>
 <script>
     document.querySelector("form").onsubmit = event => {

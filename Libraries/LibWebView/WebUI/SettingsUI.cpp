@@ -66,6 +66,12 @@ void SettingsUI::received_message(String name, JsonValue data)
 {
     if (!has_client())
         return;
+    // NB: How the MCP server is doing is no setting, so the page asks for it by itself, and again to follow it.
+    if (name == "loadMCPStatus"sv) {
+        if (host() == "settings"sv)
+            async_send_message("mcpStatus"sv, MCP::Server::status_for_settings_page());
+        return;
+    }
     if (name == "loadFeatures"sv)
         update_website_appearance();
     auto json = data.serialized();
@@ -151,9 +157,6 @@ void SettingsUI::perform_action(FFI::SettingsPageAction const& action)
     case Tag::SendMessage: {
         auto name = MUST(String::from_utf8(string_view(action.send_message.name)));
         auto data = MUST(JsonValue::from_string(string_view(action.send_message.data)));
-        if (host() == "settings"sv && name == "loadSettings"sv) {
-            data.as_object().set("mcp_command"sv, MCP::Server::bridge_command());
-        }
         async_send_message(move(name), move(data));
         break;
     }

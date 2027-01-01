@@ -246,7 +246,8 @@ def test(args, origin, pages):
         opened = client.ready(url)
         assert opened != original
         client.text("tabs", action="close", id=original, expect_error=True)
-        client.text("tabs", action="close", id=opened)
+        closed = client.text("tabs", action="close", id=opened)
+        assert f"closed {opened}" in closed and f"active tab: {original} " in closed, closed
         remaining = client.text("tabs_list")
         assert re.findall(r"\bt\d+\b", remaining) == [original], remaining
         print("PASS: Only the tab opened by the client can be closed")

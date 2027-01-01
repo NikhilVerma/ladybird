@@ -184,8 +184,35 @@ TEST_CASE(mcp_server_follows_the_settings_while_the_browser_runs)
     EXPECT(client.call("act"sv, R"({"steps":[{"type":"press","key":"a"}]})"sv).starts_with("permission denied"sv));
     EXPECT(client.call("evaluate"sv, R"({"code":"1"})"sv).starts_with("permission denied"sv));
 
-    // Each grant adds its tools for the client that is connected already.
+    // While the access level is "read only", which it is at first, a grant to act counts for nothing.
+    EXPECT(!settings.mcp_control());
     settings.set_mcp_allow_navigate(true);
+    settings.set_mcp_allow_evaluate(true);
+    settings.set_mcp_rule("mcpWriteCookies"sv, true);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot"sv);
+    EXPECT(client.call("navigate"sv, R"({"url":"https://example.com/"})"sv).starts_with("permission denied"sv));
+    EXPECT(client.call("evaluate"sv, R"({"code":"1"})"sv).starts_with("permission denied"sv));
+    EXPECT(client.call("cookies"sv, R"({"action":"set","name":"a","value":"b"})"sv).starts_with("permission denied"sv));
+    settings.set_mcp_allow_evaluate(false);
+    settings.set_mcp_rule("mcpWriteCookies"sv, false);
+
+    // Each grant to read adds or takes away its tools.
+    settings.set_mcp_rule("mcpReadScreenshots"sv, false);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find"sv);
+    EXPECT(client.call("screenshot"sv, "{}"sv).starts_with("permission denied"sv));
+    settings.set_mcp_rule("mcpReadContent"sv, false);
+    EXPECT_EQ(client.tools(), ""sv);
+    EXPECT(client.call("page_read"sv, "{}"sv).starts_with("permission denied"sv));
+    settings.set_mcp_rule("mcpReadCookies"sv, true);
+    EXPECT_EQ(client.tools(), "cookies"sv);
+    settings.set_mcp_rule("mcpReadCookies"sv, false);
+    settings.set_mcp_rule("mcpReadContent"sv, true);
+    settings.set_mcp_rule("mcpReadScreenshots"sv, true);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot"sv);
+
+    // With the access level "control", each grant adds its tools for the client that is connected already.
+    settings.set_mcp_rule("mcpAccessLevel"sv, "control"sv);
+    EXPECT(settings.mcp_control());
     EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs"sv);
     EXPECT(client.call("act"sv, R"({"steps":[{"type":"press","key":"a"}]})"sv).starts_with("permission denied"sv));
 
@@ -198,6 +225,29 @@ TEST_CASE(mcp_server_follows_the_settings_while_the_browser_runs)
     settings.set_mcp_allow_evaluate(true);
     EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs,act,wait_for,dialog,evaluate"sv);
     EXPECT(!client.call("evaluate"sv, R"({"code":"1"})"sv).starts_with("permission denied"sv));
+
+    // The grant to change cookies brings the cookie tool, which still refuses to read them.
+    settings.set_mcp_rule("mcpWriteCookies"sv, true);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs,act,wait_for,dialog,evaluate,cookies"sv);
+    EXPECT(client.call("cookies"sv, R"({"action":"list"})"sv).contains("does not allow agents to read cookies"sv));
+    settings.set_mcp_rule("mcpWriteCookies"sv, false);
+
+    // Back to "read only", everything that acts is gone at once, and it is back with "control".
+    settings.set_mcp_rule("mcpAccessLevel"sv, "readOnly"sv);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot"sv);
+    EXPECT(client.call("act"sv, R"({"steps":[{"type":"press","key":"a"}]})"sv).starts_with("permission denied"sv));
+    settings.set_mcp_rule("mcpAccessLevel"sv, "control"sv);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs,act,wait_for,dialog,evaluate"sv);
+
+    // A site that the user blocks is none that an agent can go to, and neither is one outside the allowed ones.
+    settings.set_mcp_rule("mcpBlockedSites"sv, MUST(JsonValue::from_string(R"(["Bank.Example"])"sv)));
+    EXPECT(client.call("navigate"sv, R"({"url":"https://login.bank.example/"})"sv).contains("the user has blocked this site"sv));
+    EXPECT(client.call("tabs"sv, R"({"action":"open","url":"https://bank.example/"})"sv).contains("the user has blocked this site"sv));
+    settings.set_mcp_rule("mcpAllowedSites"sv, MUST(JsonValue::from_string(R"(["work.example"])"sv)));
+    EXPECT(client.call("navigate"sv, R"({"url":"https://elsewhere.example/"})"sv).contains("the user has blocked this site"sv));
+    settings.set_mcp_rule("mcpBlockedSites"sv, JsonArray {});
+    settings.set_mcp_rule("mcpAllowedSites"sv, JsonArray {});
+    EXPECT(settings.mcp_blocked_sites().is_empty());
 
     // A grant that is taken back is gone at once.
     settings.set_mcp_allow_interact(false);

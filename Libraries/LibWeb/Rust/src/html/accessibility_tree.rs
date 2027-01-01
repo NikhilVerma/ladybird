@@ -22,9 +22,11 @@ use crate::dom::document::{UpdateLayoutReason, layout_is_known_stale, update_lay
 use crate::dom::editability::is_editable_or_editing_host;
 use crate::dom::element::as_element;
 use crate::dom::element_core::{
-    INPUT_TYPE_STATE_CHECKBOX, INPUT_TYPE_STATE_EMAIL, INPUT_TYPE_STATE_NUMBER, INPUT_TYPE_STATE_PASSWORD,
-    INPUT_TYPE_STATE_RADIO_BUTTON, INPUT_TYPE_STATE_RANGE, INPUT_TYPE_STATE_SEARCH, INPUT_TYPE_STATE_TELEPHONE,
-    INPUT_TYPE_STATE_TEXT, INPUT_TYPE_STATE_URL,
+    INPUT_TYPE_STATE_CHECKBOX, INPUT_TYPE_STATE_COLOR, INPUT_TYPE_STATE_DATE, INPUT_TYPE_STATE_EMAIL,
+    INPUT_TYPE_STATE_FILE_UPLOAD, INPUT_TYPE_STATE_HIDDEN, INPUT_TYPE_STATE_LOCAL_DATE_AND_TIME,
+    INPUT_TYPE_STATE_MONTH, INPUT_TYPE_STATE_NUMBER, INPUT_TYPE_STATE_PASSWORD, INPUT_TYPE_STATE_RADIO_BUTTON,
+    INPUT_TYPE_STATE_RANGE, INPUT_TYPE_STATE_SEARCH, INPUT_TYPE_STATE_TELEPHONE, INPUT_TYPE_STATE_TEXT,
+    INPUT_TYPE_STATE_TIME, INPUT_TYPE_STATE_URL, INPUT_TYPE_STATE_WEEK,
 };
 use crate::dom::entry_node::EntryNode;
 use crate::dom::event_listeners::has_event_listener_of_type_in;
@@ -593,6 +595,18 @@ impl<'a, 'b> Build<'a, 'b> {
         //     include one even when nothing names it: the platform bridges map it to their password-field roles.
         if element.class_id() == NodeClassId::HTMLInputElement
             && type_state(element) == INPUT_TYPE_STATE_PASSWORD
+            && not_aria_hidden
+        {
+            return true;
+        }
+
+        // NB: The inputs for a date, a time and a color, and the one for files, have no role either (HTML-AAM gives
+        //     them none), and every engine exposes them all the same: Blink (AXNodeObject::NativeRoleIgnoringAria()
+        //     gives kDate, kDateTime, kInputTime and kColorWell, and a button for a file input), Gecko (roles::DATE_EDITOR,
+        //     roles::TIME_EDITOR) and WebKit (AccessibilityNodeObject::determineAccessibilityRole()). A control that
+        //     the user can operate and that the tree leaves out cannot be found by whoever reads the tree.
+        if element.class_id() == NodeClassId::HTMLInputElement
+            && type_state(element) != INPUT_TYPE_STATE_HIDDEN
             && not_aria_hidden
         {
             return true;
@@ -1731,6 +1745,16 @@ impl Build<'_, '_> {
         fields.role = match role {
             Some(role) if !is_abstract_role(role) => Some(role_name(role)),
             _ if is_frame_element(element) => Some("iframe"),
+            // NB: A file input and a color input are drawn as a button that opens a picker, and have no role of their
+            //     own. The tree says what they are drawn as. The computed role of the element stays none.
+            None if element.class_id() == NodeClassId::HTMLInputElement
+                && matches!(
+                    type_state(element),
+                    INPUT_TYPE_STATE_FILE_UPLOAD | INPUT_TYPE_STATE_COLOR
+                ) =>
+            {
+                Some("button")
+            }
             _ => None,
         };
         if let Some(style) = as_element(self.main_thread, element).installed_style() {
@@ -1864,7 +1888,13 @@ impl Build<'_, '_> {
                 | INPUT_TYPE_STATE_SEARCH
                 | INPUT_TYPE_STATE_EMAIL
                 | INPUT_TYPE_STATE_TELEPHONE
-                | INPUT_TYPE_STATE_URL,
+                | INPUT_TYPE_STATE_URL
+                | INPUT_TYPE_STATE_DATE
+                | INPUT_TYPE_STATE_MONTH
+                | INPUT_TYPE_STATE_WEEK
+                | INPUT_TYPE_STATE_TIME
+                | INPUT_TYPE_STATE_LOCAL_DATE_AND_TIME
+                | INPUT_TYPE_STATE_COLOR,
             ) => {
                 let value = relevant_value(self.main_thread, element);
                 if !value.is_empty() {
@@ -1995,6 +2025,12 @@ impl Build<'_, '_> {
                     | INPUT_TYPE_STATE_TELEPHONE
                     | INPUT_TYPE_STATE_URL
                     | INPUT_TYPE_STATE_NUMBER
+                    // NB: The inputs for a date and a time are text fields too, as this browser draws them.
+                    | INPUT_TYPE_STATE_DATE
+                    | INPUT_TYPE_STATE_MONTH
+                    | INPUT_TYPE_STATE_WEEK
+                    | INPUT_TYPE_STATE_TIME
+                    | INPUT_TYPE_STATE_LOCAL_DATE_AND_TIME
             );
             if is_text_type && !is_readonly {
                 fields.is_editable = true;

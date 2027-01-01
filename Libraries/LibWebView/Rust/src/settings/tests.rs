@@ -46,7 +46,7 @@ fn config_variable(settings: &Settings, id: ConfigVariableId) -> u64 {
 }
 
 /// A settings file with another value than the default for everything.
-const FILE_WITH_EVERY_KEY: &str = r#"{"firstRunComplete":true,"lastOpenDirectory":"/home/user/Dokumente \u00fc","newTabPageURL":"https://example.com/start","restorePreviousSession":true,"mcpEnabled":true,"mcpAllowNavigate":true,"mcpAllowInteract":true,"mcpAllowEvaluate":true,"window":{"position":{"x":-20,"y":40},"size":{"width":1600,"height":1000},"maximized":true},"languages":["fr","de-AT"],"translationPrefersHigherQuality":true,"appearance":{"showAllTabsButton":true,"showSidebarButton":false,"showHomeButton":true,"showMenuBar":true,"alwaysShowScrollbars":false,"showBookmarksBar":"onHover","interfaceTheme":"dark","websiteColorScheme":"light","colorTheme":"lagoon"},"content":{"defaultZoomLevelFactor":1.1,"zoomPerHost":{"b.example":2,"a.example":0.67},"enableForceDark":true,"forceDarkPerHost":{"light.example":false,"dark.example":true}},"tabs":{"horizontalTabSize":"large","verticalTabsEnabled":true,"verticalTabsExpanded":false,"verticalTabsExpandOnHover":true,"verticalTabsPosition":"right","verticalTabsExpandedWidth":236,"extensionSidePanelWidth":417,"everythingInSidebar":true,"discardHiddenTabsAfterMinutes":0,"tabProcesses":"perSite","keepSpareWebContentProcess":true},"browsingBehavior":{"enableAutoscroll":false,"enablePrimaryPaste":false},"searchEngine":{"custom":[{"name":"Mine","url":"https://example.com/?q=%s","suggestionsUrl":"https://example.com/suggest?q=%s"},{"name":"Plain","url":"http://example.org/%s"}],"engine":"Mine","suggestions":true},"autoplay":{"policy":"block-audio-and-video","siteFilters":[{"filter":"https://z.example","policy":"allow-audio-and-video"},{"filter":"https://a.example","policy":"block-audio"}]},"camera":{"policy":"block"},"geolocation":{"policy":"block"},"microphone":{"policy":"block"},"notifications":{"policy":"block"},"globalPrivacyControl":true,"crashReportSending":"never","backgroundNetworking":{"enabled":false,"features":{"contentBlockerSubscriptionUpdates":true,"updateChecks":false}},"contentBlockers":{"enabled":true,"disabledSites":["shop.example","[::1]"],"builtInLists":{"easyList":true,"easyPrivacy":true,"ruAdList":true},"customSubscriptions":[{"identifier":"list-00000000000000ff","enabled":false,"url":"https://example.com/filters.txt"}],"localLists":[{"identifier":"list-0000000000000100","enabled":true,"name":"my \"own\" filters.txt"}],"customFilters":"example.com##.ad\n||tracker.example^"},"dnsSettings":{"mode":"custom","server":"dns.example","port":8443,"type":"https","path":"/profile/dns-query","dnssec":true,"forciblyEnabled":false,"auto":true,"exceptions":["corp.example","home.arpa"]},"configVariables":{"debug.process.show_web_content_process_id":true,"debug.ui.show_advanced_debug_menu":true,"debug.ui.show_tab_performance_monitor":true,"ui.toolbar.show_feedback_button":false,"ui.window.use_client_side_decorations":false,"ui.tabs.vertical_tabs_hover_expand_delay_ms":0,"ui.tabs.vertical_tabs_hover_expand_animation_duration_ms":250,"network.http_cache.maximum_size_mb":1024,"downloads.maximum_connections_per_download":8,"downloads.split_without_validators":true,"downloads.restart_stalled_connections":false,"debug.compositor.disable_high_dynamic_range_surfaces":true,"extensions.allow_unsigned":true,"security.certificates.offer_to_trust_self_signed":true,"security.certificates.offer_to_trust_invalid":true,"updates.check_interval_minutes":60}}"#;
+const FILE_WITH_EVERY_KEY: &str = r#"{"firstRunComplete":true,"lastOpenDirectory":"/home/user/Dokumente \u00fc","newTabPageURL":"https://example.com/start","restorePreviousSession":true,"mcpEnabled":true,"mcpAllowNavigate":true,"mcpAllowInteract":true,"mcpAllowEvaluate":true,"mcpAccessLevel":"control","mcpReadContent":false,"mcpReadScreenshots":false,"mcpReadCookies":true,"mcpWriteCookies":true,"mcpBlockedSites":["bank.example"],"mcpAllowedSites":["work.example","docs.example"],"window":{"position":{"x":-20,"y":40},"size":{"width":1600,"height":1000},"maximized":true},"languages":["fr","de-AT"],"translationPrefersHigherQuality":true,"appearance":{"showAllTabsButton":true,"showSidebarButton":false,"showHomeButton":true,"showMenuBar":true,"alwaysShowScrollbars":false,"showBookmarksBar":"onHover","interfaceTheme":"dark","websiteColorScheme":"light","colorTheme":"lagoon"},"content":{"defaultZoomLevelFactor":1.1,"zoomPerHost":{"b.example":2,"a.example":0.67},"enableForceDark":true,"forceDarkPerHost":{"light.example":false,"dark.example":true}},"tabs":{"horizontalTabSize":"large","verticalTabsEnabled":true,"verticalTabsExpanded":false,"verticalTabsExpandOnHover":true,"verticalTabsPosition":"right","verticalTabsExpandedWidth":236,"extensionSidePanelWidth":417,"everythingInSidebar":true,"discardHiddenTabsAfterMinutes":0,"tabProcesses":"perSite","keepSpareWebContentProcess":true},"browsingBehavior":{"enableAutoscroll":false,"enablePrimaryPaste":false},"searchEngine":{"custom":[{"name":"Mine","url":"https://example.com/?q=%s","suggestionsUrl":"https://example.com/suggest?q=%s"},{"name":"Plain","url":"http://example.org/%s"}],"engine":"Mine","suggestions":true},"autoplay":{"policy":"block-audio-and-video","siteFilters":[{"filter":"https://z.example","policy":"allow-audio-and-video"},{"filter":"https://a.example","policy":"block-audio"}]},"camera":{"policy":"block"},"geolocation":{"policy":"block"},"microphone":{"policy":"block"},"notifications":{"policy":"block"},"globalPrivacyControl":true,"crashReportSending":"never","backgroundNetworking":{"enabled":false,"features":{"contentBlockerSubscriptionUpdates":true,"updateChecks":false}},"contentBlockers":{"enabled":true,"disabledSites":["shop.example","[::1]"],"builtInLists":{"easyList":true,"easyPrivacy":true,"ruAdList":true},"customSubscriptions":[{"identifier":"list-00000000000000ff","enabled":false,"url":"https://example.com/filters.txt"}],"localLists":[{"identifier":"list-0000000000000100","enabled":true,"name":"my \"own\" filters.txt"}],"customFilters":"example.com##.ad\n||tracker.example^"},"dnsSettings":{"mode":"custom","server":"dns.example","port":8443,"type":"https","path":"/profile/dns-query","dnssec":true,"forciblyEnabled":false,"auto":true,"exceptions":["corp.example","home.arpa"]},"configVariables":{"debug.process.show_web_content_process_id":true,"debug.ui.show_advanced_debug_menu":true,"debug.ui.show_tab_performance_monitor":true,"ui.toolbar.show_feedback_button":false,"ui.window.use_client_side_decorations":false,"ui.tabs.vertical_tabs_hover_expand_delay_ms":0,"ui.tabs.vertical_tabs_hover_expand_animation_duration_ms":250,"network.http_cache.maximum_size_mb":1024,"downloads.maximum_connections_per_download":8,"downloads.split_without_validators":true,"downloads.restart_stalled_connections":false,"debug.compositor.disable_high_dynamic_range_surfaces":true,"extensions.allow_unsigned":true,"security.certificates.offer_to_trust_self_signed":true,"security.certificates.offer_to_trust_invalid":true,"updates.check_interval_minutes":60}}"#;
 
 #[test]
 fn a_file_with_every_key_loads_and_is_written_with_every_value_intact() {
@@ -180,6 +180,106 @@ fn mcp_permissions_are_off_unless_saved_as_booleans() {
         assert!(!values.mcp_allow_interact);
         assert!(!values.mcp_allow_evaluate);
     }
+}
+
+#[test]
+fn mcp_rules_are_read_only_and_without_sites_unless_saved_well() {
+    for contents in [
+        "{}",
+        r#"{"mcpAccessLevel":true,"mcpReadCookies":"yes","mcpWriteCookies":1,"mcpBlockedSites":"bank.example","mcpAllowedSites":{}}"#,
+        r#"{"mcpAccessLevel":"everything","mcpReadContent":null,"mcpBlockedSites":[1,"not a host","a b@c",""]}"#,
+    ] {
+        let values = load_json(contents).values;
+        assert!(!values.mcp_control);
+        assert!(values.mcp_read_content);
+        assert!(values.mcp_read_screenshots);
+        assert!(!values.mcp_read_cookies);
+        assert!(!values.mcp_write_cookies);
+        assert!(values.mcp_blocked_sites.is_empty());
+        assert!(values.mcp_allowed_sites.is_empty());
+    }
+
+    let values = load_json(FILE_WITH_EVERY_KEY).values;
+    assert!(values.mcp_control);
+    assert!(!values.mcp_read_content);
+    assert!(!values.mcp_read_screenshots);
+    assert!(values.mcp_read_cookies);
+    assert!(values.mcp_write_cookies);
+    assert_eq!(values.mcp_blocked_sites, ["bank.example"]);
+    assert_eq!(values.mcp_allowed_sites, ["work.example", "docs.example"]);
+}
+
+#[test]
+fn the_settings_page_sets_mcp_rules_and_the_welcome_page_cannot() {
+    let mut page = TestPage::new(false);
+    let mut welcome = TestPage::new(true);
+    let shown = welcome.send("loadCurrentSettings", json!(null));
+    page.send("loadCurrentSettings", json!(null));
+    for key in super::MCP_RULE_KEYS {
+        assert!(shown[0][1].get(key).is_none());
+    }
+    for (key, value) in [
+        ("mcpAccessLevel", json!("control")),
+        ("mcpReadContent", json!(false)),
+        ("mcpReadCookies", json!(true)),
+        ("mcpWriteCookies", json!(true)),
+    ] {
+        assert!(
+            welcome
+                .send("setMCPRule", json!({ "key": key, "value": value }))
+                .is_empty()
+        );
+        assert_eq!(
+            page.send("setMCPRule", json!({ "key": key, "value": value })),
+            [json!("changed")]
+        );
+        assert_eq!(
+            page.send("refreshSettings", json!(null)),
+            [json!(["loadSettings", { (key): value }])]
+        );
+    }
+    assert!(!welcome.settings.values.mcp_control);
+
+    // A site is kept as a host: once, in lower case, without what a pasted URL has around it.
+    let sites = json!([
+        " https://Mail.Example/inbox?x=1 ",
+        "*.bank.example",
+        "mail.example",
+        "no host",
+        ""
+    ]);
+    page.send("setMCPRule", json!({ "key": "mcpBlockedSites", "value": sites }));
+    assert_eq!(page.settings.values.mcp_blocked_sites, ["mail.example", "bank.example"]);
+
+    // A key that names no rule changes nothing, and neither does a value of another kind.
+    assert!(
+        page.send("setMCPRule", json!({ "key": "mcpEnabled", "value": true }))
+            .is_empty()
+    );
+    page.send("setMCPRule", json!({ "key": "mcpAccessLevel", "value": "all" }));
+    page.send("setMCPRule", json!({ "key": "mcpReadCookies", "value": "false" }));
+    assert!(!page.settings.values.mcp_enabled);
+    assert!(page.settings.values.mcp_control);
+    assert!(page.settings.values.mcp_read_cookies);
+}
+
+#[test]
+fn a_failed_write_changes_no_mcp_rule() {
+    let mut page = TestPage::new(false);
+    page.send("loadCurrentSettings", json!(null));
+    let path = page.directory.path.join("Settings.json");
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir(&path).unwrap();
+
+    page.send("setMCPRule", json!({ "key": "mcpAccessLevel", "value": "control" }));
+    page.send("setMCPRule", json!({ "key": "mcpReadCookies", "value": true }));
+    page.send(
+        "setMCPRule",
+        json!({ "key": "mcpAllowedSites", "value": ["work.example"] }),
+    );
+    assert!(!page.settings.values.mcp_control);
+    assert!(!page.settings.values.mcp_read_cookies);
+    assert!(page.settings.values.mcp_allowed_sites.is_empty());
 }
 
 #[test]

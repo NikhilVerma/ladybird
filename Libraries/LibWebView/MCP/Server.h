@@ -9,6 +9,8 @@
 #include <AK/ByteString.h>
 #include <AK/Error.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
+#include <AK/JsonObject.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
@@ -37,6 +39,12 @@ public:
     static ErrorOr<void> follow_settings(Optional<ByteString> socket_path_from_flag, Optional<ByteString> allowed_tiers_from_flag);
     // The command that connects an MCP client to this browser, for the user to give to the client.
     static String bridge_command();
+    // Whether the server runs now.
+    static bool is_listening();
+    // What the settings page shows of the server: whether it listens, what the command line forces, the command and
+    // the socket to connect with, and the names that the connected clients gave themselves.
+    static JsonObject status_for_settings_page();
+    Vector<String> client_names() const;
 
     static ErrorOr<NonnullOwnPtr<Server>> create(ByteString socket_path, Permissions);
     ~Server();
@@ -46,7 +54,7 @@ public:
 
     ByteString const& socket_path() const { return m_socket_path; }
     Permissions const& permissions() const { return m_permissions; }
-    void set_permissions(Permissions permissions) { m_permissions = permissions; }
+    void set_permissions(Permissions permissions) { m_permissions = move(permissions); }
 
     // The mirror of the tab's page, which is made the first time an agent touches the tab.
     PageMirror& mirror_for(ViewImplementation&);
@@ -60,6 +68,11 @@ public:
     bool is_owned_by(Session const&, u64 view_id) const;
     bool is_blank_tab_of(Session const&, ViewImplementation const&) const;
     void forget_session(u64 session_id);
+
+    // A navigation that an agent started can end on a site that the user blocks for agents: a redirect decides that.
+    // The agent may then send that tab somewhere else, and do nothing more with it, so that the tab is not left there.
+    void did_strand_tab(u64 view_id) { m_tabs_stranded_by_agents.set(view_id); }
+    bool was_stranded_by_agent(u64 view_id) const { return m_tabs_stranded_by_agents.contains(view_id); }
 
     // What all clients together may have under way.
     // NB: A screenshot can end after the client that asked for it has left, and after the server has stopped. So
@@ -99,6 +112,7 @@ private:
     NonnullRefPtr<ScreenshotSlots> m_screenshot_slots { adopt_ref(*new ScreenshotSlots) };
     HashMap<u64, NonnullOwnPtr<PageMirror>> m_mirrors;
     HashMap<u64, TabOwner> m_tab_owners;
+    HashTable<u64> m_tabs_stranded_by_agents;
 };
 
 }

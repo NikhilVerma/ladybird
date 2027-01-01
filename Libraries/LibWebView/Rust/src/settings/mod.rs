@@ -283,6 +283,16 @@ pub struct Values {
     pub mcp_allow_navigate: bool,
     pub mcp_allow_interact: bool,
     pub mcp_allow_evaluate: bool,
+    /// Whether agents may act at all. While they may not, no grant to act counts, whatever it says.
+    pub mcp_control: bool,
+    pub mcp_read_content: bool,
+    pub mcp_read_screenshots: bool,
+    pub mcp_read_cookies: bool,
+    pub mcp_write_cookies: bool,
+    /// The hosts that agents may not use. A host stands for its subdomains too.
+    pub mcp_blocked_sites: Vec<String>,
+    /// If there are any, the only hosts that agents may use.
+    pub mcp_allowed_sites: Vec<String>,
     pub languages: Vec<String>,
     pub translation_prefers_higher_quality: bool,
     pub appearance: Appearance,
@@ -338,6 +348,13 @@ impl Values {
             mcp_allow_navigate: false,
             mcp_allow_interact: false,
             mcp_allow_evaluate: false,
+            mcp_control: false,
+            mcp_read_content: true,
+            mcp_read_screenshots: true,
+            mcp_read_cookies: false,
+            mcp_write_cookies: false,
+            mcp_blocked_sites: Vec::new(),
+            mcp_allowed_sites: Vec::new(),
             languages: default_languages(),
             translation_prefers_higher_quality: false,
             appearance: Appearance::default(),
@@ -495,6 +512,8 @@ pub struct SettingsChanges {
     pub mcp_allow_navigate: bool,
     pub mcp_allow_interact: bool,
     pub mcp_allow_evaluate: bool,
+    /// The access level, a grant other than the three above, or a list of sites.
+    pub mcp_rules: bool,
     pub languages: bool,
     pub appearance: bool,
     pub content: bool,
@@ -598,12 +617,18 @@ impl Settings {
     /// Changes the values, and writes them if that made any difference.
     pub fn change(&mut self, change: impl FnOnce(&mut Values)) -> SettingsChanges {
         let previous = self.to_json();
+        let previous_mcp_rules = self.values.mcp_rules();
         change(&mut self.values);
         let current = self.to_json();
         let mut changes = SettingsChanges::between(&previous, &current);
         // NB: A change that was made before but could not be written is worth another attempt.
         if previous != current || self.last_save_failed {
             self.persist(&current, &mut changes);
+        }
+        // A failed write must never grant new access, and a rule is not worth telling a grant from a revocation for.
+        if changes.save_failed && changes.mcp_rules {
+            self.values.set_mcp_rules(previous_mcp_rules);
+            changes.mcp_rules = false;
         }
         changes
     }
@@ -795,6 +820,7 @@ impl SettingsChanges {
             mcp_allow_navigate: changed("mcpAllowNavigate"),
             mcp_allow_interact: changed("mcpAllowInteract"),
             mcp_allow_evaluate: changed("mcpAllowEvaluate"),
+            mcp_rules: MCP_RULE_KEYS.iter().any(|key| changed(key)),
             languages: changed("languages"),
             appearance: changed("appearance"),
             content: changed("content"),
@@ -844,6 +870,99 @@ fn parse_http_url(url: &str) -> Option<Url> {
 }
 
 /// The host as content_blocking_site() in LibWebCommon returns it for a URL of the site.
+/// The keys of the settings that say what agents may do, other than the switch and the three first grants.
+pub const MCP_RULE_KEYS: [&str; 7] = [
+    "mcpAccessLevel",
+    "mcpReadContent",
+    "mcpReadScreenshots",
+    "mcpReadCookies",
+    "mcpWriteCookies",
+    "mcpBlockedSites",
+    "mcpAllowedSites",
+];
+
+/// What `MCP_RULE_KEYS` name, to put back as a whole.
+#[derive(Clone)]
+pub struct McpRules {
+    control: bool,
+    read_content: bool,
+    read_screenshots: bool,
+    read_cookies: bool,
+    write_cookies: bool,
+    blocked_sites: Vec<String>,
+    allowed_sites: Vec<String>,
+}
+
+/// The hosts that a list of sites names: each once, in the order given, and none that is no host.
+pub fn mcp_sites_from_json(json: &Value) -> Vec<String> {
+    let mut sites: Vec<String> = Vec::new();
+    for site in json.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        // NB: The user may paste a URL, or a host with dots around it.
+        let site = site.trim();
+        let site = site.split_once("://").map_or(site, |(_, rest)| rest);
+        let site = site.split(['/', '?', '#']).next().unwrap_or_default();
+        let site = site.trim_start_matches("*.").trim_matches('.');
+        let Some(host) = canonical_content_blocking_host(site) else {
+            continue;
+        };
+        if !sites.contains(&host) && sites.len() < MOST_MCP_SITES {
+            sites.push(host);
+        }
+    }
+    sites
+}
+
+const MOST_MCP_SITES: usize = 500;
+
+impl Values {
+    fn mcp_rules(&self) -> McpRules {
+        McpRules {
+            control: self.mcp_control,
+            read_content: self.mcp_read_content,
+            read_screenshots: self.mcp_read_screenshots,
+            read_cookies: self.mcp_read_cookies,
+            write_cookies: self.mcp_write_cookies,
+            blocked_sites: self.mcp_blocked_sites.clone(),
+            allowed_sites: self.mcp_allowed_sites.clone(),
+        }
+    }
+
+    fn set_mcp_rules(&mut self, rules: McpRules) {
+        self.mcp_control = rules.control;
+        self.mcp_read_content = rules.read_content;
+        self.mcp_read_screenshots = rules.read_screenshots;
+        self.mcp_read_cookies = rules.read_cookies;
+        self.mcp_write_cookies = rules.write_cookies;
+        self.mcp_blocked_sites = rules.blocked_sites;
+        self.mcp_allowed_sites = rules.allowed_sites;
+    }
+
+    /// Sets the rule that the key names, one of `MCP_RULE_KEYS`, to the value as the settings file would hold it.
+    /// Anything else changes nothing.
+    pub fn set_mcp_rule(&mut self, key: &str, value: &Value) {
+        let grant = match key {
+            "mcpAccessLevel" => {
+                match value.as_str() {
+                    Some("control") => self.mcp_control = true,
+                    Some("readOnly") => self.mcp_control = false,
+                    _ => {}
+                }
+                return;
+            }
+            "mcpBlockedSites" => return self.mcp_blocked_sites = mcp_sites_from_json(value),
+            "mcpAllowedSites" => return self.mcp_allowed_sites = mcp_sites_from_json(value),
+            "mcpReadContent" => &mut self.mcp_read_content,
+            "mcpReadScreenshots" => &mut self.mcp_read_screenshots,
+            "mcpReadCookies" => &mut self.mcp_read_cookies,
+            "mcpWriteCookies" => &mut self.mcp_write_cookies,
+            _ => return,
+        };
+        if let Some(value) = value.as_bool() {
+            *grant = value;
+        }
+    }
+}
+
 fn canonical_content_blocking_host(host: &str) -> Option<String> {
     let is_ipv6_address = host.starts_with('[') && host.ends_with(']');
     let is_forbidden = |c: char| c.is_ascii_control() || " /\\?#@*%".contains(c);

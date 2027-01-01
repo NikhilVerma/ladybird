@@ -133,6 +133,13 @@ void Settings::take_values(FFI::SettingsValues const& values, FFI::SettingsChang
     m_mcp_allow_navigate = values.mcp_allow_navigate;
     m_mcp_allow_interact = values.mcp_allow_interact;
     m_mcp_allow_evaluate = values.mcp_allow_evaluate;
+    m_mcp_control = values.mcp_control;
+    m_mcp_read_content = values.mcp_read_content;
+    m_mcp_read_screenshots = values.mcp_read_screenshots;
+    m_mcp_read_cookies = values.mcp_read_cookies;
+    m_mcp_write_cookies = values.mcp_write_cookies;
+    m_mcp_blocked_sites = to_strings(values.mcp_blocked_sites, values.mcp_blocked_site_count);
+    m_mcp_allowed_sites = to_strings(values.mcp_allowed_sites, values.mcp_allowed_site_count);
     m_translation_prefers_higher_quality = values.translation_prefers_higher_quality;
     m_global_privacy_control = values.global_privacy_control ? GlobalPrivacyControl::Yes : GlobalPrivacyControl::No;
     m_crash_report_sending = values.never_send_crash_reports ? CrashReportSending::NeverSend : CrashReportSending::AskMe;
@@ -339,6 +346,12 @@ void Settings::set_mcp_allow_interact(bool enabled)
 void Settings::set_mcp_allow_evaluate(bool enabled)
 {
     change({ .tag = Tag::McpAllowEvaluate, .mcp_allow_evaluate = { enabled } });
+}
+
+void Settings::set_mcp_rule(StringView key, JsonValue const& value)
+{
+    auto json = value.serialized();
+    change({ .tag = Tag::McpRule, .mcp_rule = { .key = ffi_bytes(key), .value = ffi_bytes(json) } });
 }
 
 void Settings::set_translation_prefers_higher_quality(bool prefers_higher_quality)
@@ -574,6 +587,8 @@ void SettingsObserver::settings_changed(FFI::SettingsChanges const& changes)
         mcp_allow_interact_changed();
     if (changes.mcp_allow_evaluate)
         mcp_allow_evaluate_changed();
+    if (changes.mcp_rules)
+        mcp_rules_changed();
     if (changes.languages)
         languages_changed();
     if (changes.appearance)

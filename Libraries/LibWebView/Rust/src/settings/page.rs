@@ -405,6 +405,13 @@ impl SettingsPage {
             "setMCPAllowEvaluate" => {
                 self.set_bool(settings, data, |values, enabled| values.mcp_allow_evaluate = enabled);
             }
+            "setMCPRule" => {
+                if let (Some(key), Some(value)) = (data.get("key").and_then(Value::as_str), data.get("value"))
+                    && super::MCP_RULE_KEYS.contains(&key)
+                {
+                    self.did_change(settings.change(|values| values.set_mcp_rule(key, value)));
+                }
+            }
             "setLanguages" => {
                 self.did_change(settings.change(|values| values.languages = json::languages_from_json(data)));
             }
@@ -783,6 +790,9 @@ fn settings_shown_on_page(settings: &Settings, browser: &Browser, is_welcome_pag
         json.shift_remove("mcpAllowNavigate");
         json.shift_remove("mcpAllowInteract");
         json.shift_remove("mcpAllowEvaluate");
+        for key in super::MCP_RULE_KEYS {
+            json.shift_remove(key);
+        }
     }
     let mut insert = |key: &str, value: Value| drop(json.insert(key.to_owned(), value));
 

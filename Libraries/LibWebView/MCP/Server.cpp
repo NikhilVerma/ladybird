@@ -10,6 +10,7 @@
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
 #include <AK/NeverDestroyed.h>
+#include <AK/QuickSort.h>
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
 #include <LibCore/Directory.h>
@@ -19,6 +20,7 @@
 #include <LibCore/Socket.h>
 #include <LibCore/System.h>
 #include <LibCore/Version.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/MCP/Server.h>
 #include <LibWebView/MCP/SocketPath.h>
@@ -305,6 +307,19 @@ private:
             is_modern = true;
         }
 
+        // NB: The name is the client's own word for itself. It is shown to the user, and trusted for nothing.
+        if (auto client = params.get_object("clientInfo"sv); client.has_value()) {
+            if (auto name = client->get_string("name"sv); name.has_value()) {
+                StringBuilder plain_name;
+                for (auto code_point : name->code_points()) {
+                    if (plain_name.length() >= longest_client_name_in_bytes)
+                        break;
+                    plain_name.append_code_point(code_point < 0x20 || code_point == 0x7F ? ' ' : code_point);
+                }
+                m_client_name = plain_name.to_string_without_validation();
+            }
+        }
+
         if (method == "initialize"sv) {
             auto version = legacy_protocol_versions[0];
             if (auto requested = params.get_string("protocolVersion"sv); requested.has_value()) {
@@ -373,7 +388,7 @@ private:
             return send_result(move(id), ToolResult::error(MUST(String::formatted("no tool \"{}\": it does not exist, or this browser does not allow it; tools/list names the allowed tools", *name))).to_json(), is_modern);
         if (!m_server.permissions().allows(tool->tier)) {
             auto tier = Permissions::tier_name(tool->tier);
-            return send_result(move(id), ToolResult::error(MUST(String::formatted("permission denied: {} needs the \"{}\" tier, which this browser does not allow. Only the user can allow it, in the browser's settings or by starting it with --mcp-allow= and that tier.", *name, tier))).to_json(), is_modern);
+            return send_result(move(id), ToolResult::error(MUST(String::formatted("permission denied: {} needs the \"{}\" grant, which the user has not given. Only the user can give it, in the browser's settings.", *name, tier))).to_json(), is_modern);
         }
         if (auto problem = validate_arguments(*tool, arguments); problem.has_value())
             return send_result(move(id), ToolResult::error(problem.release_value()).to_json(), is_modern);
@@ -484,6 +499,13 @@ private:
         });
     }
 
+public:
+    String const& client_name() const { return m_client_name; }
+
+private:
+    static constexpr size_t longest_client_name_in_bytes = 60;
+
+    String m_client_name;
     Server& m_server;
     u64 m_id { 0 };
     NonnullOwnPtr<Core::LocalSocket> m_socket;
@@ -528,6 +550,8 @@ public:
         return {};
     }
     bool has_socket_path_from_flag() const { return m_socket_path_from_flag.has_value() && !m_socket_path_from_flag->is_empty(); }
+    bool is_enabled_by_flag() const { return m_socket_path_from_flag.has_value(); }
+    bool has_grants_from_flag() const { return m_permissions_from_flag.has_value(); }
 
     void apply()
     {
@@ -544,10 +568,20 @@ public:
         if (m_permissions_from_flag.has_value()) {
             permissions = *m_permissions_from_flag;
         } else {
+            permissions.read = settings.mcp_read_content();
+            permissions.screenshots = settings.mcp_read_screenshots();
+            permissions.read_cookies = settings.mcp_read_cookies();
             permissions.navigate = settings.mcp_allow_navigate();
             permissions.interact = settings.mcp_allow_interact();
             permissions.evaluate = settings.mcp_allow_evaluate();
+            permissions.write_cookies = settings.mcp_write_cookies();
+            // The access level decides first: while agents may only look, no grant to act counts.
+            if (!settings.mcp_control())
+                permissions.forbid_control();
         }
+        // NB: No flag names sites, so the sites are the user's own whatever the flags say.
+        permissions.blocked_sites = settings.mcp_blocked_sites();
+        permissions.allowed_sites = settings.mcp_allowed_sites();
 
         if (the_server()) {
             the_server()->set_permissions(permissions);
@@ -572,6 +606,7 @@ private:
     virtual void mcp_allow_navigate_changed() override { apply(); }
     virtual void mcp_allow_interact_changed() override { apply(); }
     virtual void mcp_allow_evaluate_changed() override { apply(); }
+    virtual void mcp_rules_changed() override { apply(); }
 
     Optional<ByteString> m_socket_path_from_flag;
     Optional<Permissions> m_permissions_from_flag;
@@ -604,17 +639,68 @@ ErrorOr<void> Server::follow_settings(Optional<ByteString> socket_path_from_flag
     return {};
 }
 
+bool Server::is_listening()
+{
+    return !!the_server();
+}
+
+// NB: The bridge is built next to the browser. Where that is depends on how the browser was built and started: in
+//     the same directory, in the bin directory beside the one with the browser's helper programs, or, for the
+//     application bundle of macOS, in the directory that the bundle itself is in.
+static ByteString bridge_path()
+{
+    auto executable = Core::System::current_executable_path();
+    if (executable.is_error())
+        return "ladybird-mcp"sv;
+    LexicalPath executable_path { executable.release_value() };
+    auto directory = executable_path.dirname();
+    for (auto candidate : { "ladybird-mcp"sv, "../bin/ladybird-mcp"sv, "../../../ladybird-mcp"sv, "../../../../bin/ladybird-mcp"sv }) {
+        auto path = LexicalPath::join(directory, candidate).string();
+        if (auto real_path = FileSystem::real_path(path); !real_path.is_error() && FileSystem::exists(real_path.value()))
+            return real_path.release_value();
+    }
+    return LexicalPath::join(directory, "ladybird-mcp"sv).string();
+}
+
 String Server::bridge_command()
 {
-    // The bridge is installed next to the browser's executables.
     StringBuilder command;
-    if (auto executable = Core::System::current_executable_path(); !executable.is_error())
-        command.append(LexicalPath::join(LexicalPath { executable.release_value() }.dirname(), "ladybird-mcp"sv).string());
-    else
-        command.append("ladybird-mcp"sv);
+    command.append(bridge_path());
     if (the_follower() && the_follower()->has_socket_path_from_flag())
         command.appendff(" --socket={}", the_follower()->socket_path());
     return command.to_string_without_validation();
+}
+
+JsonObject Server::status_for_settings_page()
+{
+    JsonObject status;
+    status.set("listening"sv, is_listening());
+    // What the command line decides in place of the settings, which the page must say: its switches then do nothing.
+    status.set("enabledByFlag"sv, the_follower() && the_follower()->is_enabled_by_flag());
+    status.set("grantsFromFlag"sv, the_follower() && the_follower()->has_grants_from_flag());
+    status.set("command"sv, bridge_command());
+    status.set("socketPath"sv, the_server() ? MUST(String::from_byte_string(the_server()->socket_path())) : String {});
+    JsonArray clients;
+    if (the_server()) {
+        for (auto const& name : the_server()->client_names())
+            clients.must_append(name);
+    }
+    status.set("clients"sv, move(clients));
+    return status;
+}
+
+Vector<String> Server::client_names() const
+{
+    Vector<u64> ids;
+    for (auto const& connection : m_connections)
+        ids.append(connection.key);
+    quick_sort(ids);
+    Vector<String> names;
+    for (auto id : ids) {
+        auto const& name = (*m_connections.get(id))->client_name();
+        names.append(name.is_empty() ? "A client that gave no name"_string : name);
+    }
+    return names;
 }
 
 ErrorOr<NonnullOwnPtr<Server>> Server::create(ByteString socket_path, Permissions permissions)
@@ -735,6 +821,7 @@ void Server::did_open_tab(Session const& session, ViewImplementation const& view
 
 void Server::did_close_tab(u64 view_id)
 {
+    m_tabs_stranded_by_agents.remove(view_id);
     m_tab_owners.remove(view_id);
     m_mirrors.remove(view_id);
 }

@@ -22,7 +22,9 @@ def test(args, origin, pages):
         default = client.text("page_read", tab=tab)
         assert f'page {tab} "Registration" {url}' in default, default
         assert f'<page-content origin="{origin}">' in default and default.rstrip().endswith("</page-content>"), default
-        assert "Complete all sections" not in default and "/second.html" not in default, default
+        # A short text beside the controls is in the outline. Prose is not, and neither are link targets.
+        assert 'text "Complete all sections before submitting."' in default, default
+        assert "terms of this registration" not in default and "/second.html" not in default, default
         assert "Password" in default and "secret-8127" not in default, default
         name = ref(default, "Name")
         assert "required" in next(line for line in default.splitlines() if f"[{name}]" in line)
@@ -43,6 +45,50 @@ def test(args, origin, pages):
         limited = client.text("page_find", query="s", role="radio", max_results=1)
         assert ("Basic" in limited) != ("Plus" in limited), limited
         print("PASS: Tab, snapshot modes, scope, truncation, search, and password redaction")
+
+        # Every field of a form is in the outline, whatever its type, with its label and its value.
+        everything = client.text("page_read", region="page")
+        for line in [
+            'textbox "Date" [REF] value="2027-01-02"',
+            'textbox "Time" [REF] value="12:30"',
+            'textbox "Month" [REF] value="2027-01"',
+            'textbox "Week" [REF] value="2027-W01"',
+            'textbox "Moment" [REF] value="2027-01-02T12:30"',
+            'spinbutton "Count" [REF] value=7',
+            'slider "Level" [REF] value=40',
+            'button "Color" [REF] value="#ff0000"',
+            'button "Upload" [REF]',
+            'searchbox "Find" [REF] value="needle"',
+            'textbox "Site" [REF] value="https://example.org/"',
+            'textbox "Phone" [REF] value="555"',
+            'textbox "Mail" [REF] value="a@example.org"',
+        ]:
+            pattern = re.escape(line).replace("REF", r"e\d+")
+            assert re.search(pattern, everything), (line, everything)
+        assert len(re.findall(r"^\s*textbox \[e\d+\]", everything, re.M)) == 1, everything
+        for snapshot in (everything, client.text("page_read", mode="full", region="page"), client.text("page_read", mode="text", region="page")):
+            assert "hidden-token-4471" not in snapshot, snapshot
+        # Refs are short numbers.
+        assert all(len(found) <= 5 for found in re.findall(r"\[(e\d+)\]", everything)), everything
+        print("PASS: Every form field is listed with its label and value")
+
+        texts = client.text("navigate", url=origin + "/texts.html")
+        assert 'text "351 points by"' in texts and 'text "1."' in texts, texts
+        assert not re.search(r"^\s*generic \[e\d+\]\s*$", texts, re.M), texts
+        assert all(len(found) <= 5 for found in re.findall(r"\[(e\d+)\]", texts)), texts
+        targets = client.text("page_read", urls=True)
+        assert re.search(r'link "Images" \[e\d+\]$', targets, re.M) and re.search(r'link "More" \[e\d+\]$', targets, re.M), targets
+        assert re.search(r'link "Elsewhere" \[e\d+\] -> /second.html$', targets, re.M), targets
+        found = client.text("page_find", query="first version")
+        assert "its first version was A-0, which ran in 1952." in found, found
+        assert found.count("first version") == 1, found
+        pre = client.text("page_read", mode="text")
+        assert '{\n  "delivery": "",\n  "size": "large"\n}' in pre, pre
+        quiet = client.text("navigate", url=origin + "/plain.html", observe="none")
+        assert quiet.strip() == f'page {tab} "Plain" {origin}/plain.html', quiet
+        plain = client.text("page_read")
+        assert "next to nothing to act on" in plain and '  "custname": "Ada",' in plain, plain
+        print("PASS: Text beside controls, link targets, search in blocks, preformatted text, and pages without controls")
 
         _, images = client.call("screenshot", max_width=320)
         [(mime, data)] = images
@@ -65,6 +111,7 @@ def test(args, origin, pages):
         client.text("navigate", url=origin + "/long.html")
         viewport = client.text("page_read")
         assert "Top marker" in viewport and "Bottom marker" not in viewport and "page_read" in viewport, viewport
+        assert re.search(r"the viewport shows \d+ by \d+ px, from 0 px down a page \d+ px high", viewport), viewport
         ref(client.text("page_read", region="page"), "Bottom marker")
         print("PASS: Viewport clipping and whole-page reading")
 

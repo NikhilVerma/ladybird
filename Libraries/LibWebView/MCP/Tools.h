@@ -91,6 +91,7 @@ void append_read_tools(Vector<Tool>&);
 void append_navigate_tools(Vector<Tool>&);
 void append_interact_tools(Vector<Tool>&);
 void append_privileged_tools(Vector<Tool>&);
+void append_cookie_tools(Vector<Tool>&);
 
 // What tools share.
 
@@ -98,7 +99,12 @@ String tab_id(ViewImplementation const&);
 // Whether an agent may know of the tab at all: only a tab that shows a website (http or https) in a window that is
 // not private is listed, read, or acted on, whoever opened the tab. A page of the browser, an extension's page and a
 // file are none of an agent's business.
+// NB: The sites that the user blocks for agents, or leaves out of the ones allowed, are no website to an agent either.
 bool is_tab_visible_to_agents(Server&, ViewImplementation const&);
+// Whether the user lets agents use the site of the URL.
+bool may_use_site_of(Server&, URL::URL const&);
+// Whether the tab shows a website that the user keeps agents out of.
+bool is_tab_blocked_by_user(Server&, ViewImplementation const&);
 // The tab that a call means: the one its `tab` argument names, else the one the client used last, else the active one.
 // Answers the call with an error and returns nothing when there is no such tab, or the agent may not use it.
 Optional<ViewImplementation&> resolve_tab(Session&, JsonObject const& arguments, ToolCompletion&);

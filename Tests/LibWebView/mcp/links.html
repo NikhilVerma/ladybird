@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Links</title>
+<h1>Links</h1>
+<a id="settings" href="about:settings#agents">Browser settings</a>
+<a id="elsewhere" href="#">Elsewhere</a>
+<script>
+    // The test fills in where "Elsewhere" leads: the same server under its other name.
+    const target = new URLSearchParams(location.search).get("elsewhere");
+    if (target) document.querySelector("#elsewhere").href = target;
+</script>

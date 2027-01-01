@@ -400,6 +400,11 @@ impl Values {
         set(&mut self.mcp_allow_navigate, json.bool("mcpAllowNavigate"));
         set(&mut self.mcp_allow_interact, json.bool("mcpAllowInteract"));
         set(&mut self.mcp_allow_evaluate, json.bool("mcpAllowEvaluate"));
+        for key in super::MCP_RULE_KEYS {
+            if let Some(value) = json.get(key) {
+                self.set_mcp_rule(key, value);
+            }
+        }
         set(&mut self.languages, json.get("languages").map(languages_from_json));
         set(
             &mut self.translation_prefers_higher_quality,
@@ -547,6 +552,16 @@ impl Values {
         insert("mcpAllowNavigate", self.mcp_allow_navigate.into());
         insert("mcpAllowInteract", self.mcp_allow_interact.into());
         insert("mcpAllowEvaluate", self.mcp_allow_evaluate.into());
+        insert(
+            "mcpAccessLevel",
+            if self.mcp_control { "control" } else { "readOnly" }.into(),
+        );
+        insert("mcpReadContent", self.mcp_read_content.into());
+        insert("mcpReadScreenshots", self.mcp_read_screenshots.into());
+        insert("mcpReadCookies", self.mcp_read_cookies.into());
+        insert("mcpWriteCookies", self.mcp_write_cookies.into());
+        insert("mcpBlockedSites", json!(self.mcp_blocked_sites));
+        insert("mcpAllowedSites", json!(self.mcp_allowed_sites));
         insert("window", self.window.to_json());
         insert("languages", json!(self.languages));
         insert(

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 from contextlib import ExitStack
 from contextlib import contextmanager
@@ -34,6 +35,26 @@ ALL = "read,navigate,interact,evaluate"
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
+
+    def do_GET(self):
+        # Sends the browser on to the URL after "to=", as a site that redirects does.
+        if self.path.startswith("/redirect?to="):
+            self.send_response(302)
+            self.send_header("Location", urllib.parse.unquote(self.path.split("=", 1)[1]))
+            self.end_headers()
+            return
+        # Sets one cookie that scripts can read and one that they cannot.
+        if self.path.startswith("/set-cookies"):
+            body = b"<!doctype html><title>Cookies</title><h1>Cookies set</h1>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Set-Cookie", "seen=plain-value-17; Path=/")
+            self.send_header("Set-Cookie", "session=secret-login-9931; Path=/; HttpOnly")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
 
 
 def run_suite(test):
@@ -61,10 +82,16 @@ def run_suite(test):
 
 
 @contextmanager
-def browser(args, url, allow=ALL):
+def browser(args, url, allow=ALL, settings=None):
+    """Runs a browser with an MCP server. With `settings`, the profile starts with them, and `client.settings_path`
+    names the file that the browser keeps them in."""
     with tempfile.TemporaryDirectory(dir="/tmp") as directory, ExitStack() as stack:
         path = f"{directory}/mcp.sock"
         (Path(directory) / "profile").mkdir()
+        settings_path = Path(directory) / "profile" / "config" / "Settings.json"
+        if settings is not None:
+            settings_path.parent.mkdir()
+            settings_path.write_text(json.dumps(settings))
         command = [args.ladybird_binary, "--headless=manual", f"--profile-path={directory}/profile", f"--mcp={path}"]
         if allow is not None:
             command.append(f"--mcp-allow={allow}")
@@ -92,10 +119,14 @@ def browser(args, url, allow=ALL):
             stack.enter_context(bridge.stdin)
             stack.enter_context(bridge.stdout)
             stack.callback(devtools["stop"], bridge)
-            yield Client(bridge.stdout, bridge.stdin)
+            client = Client(bridge.stdout, bridge.stdin)
+            client.settings_path = settings_path
+            yield client
             assert bridge.poll() is None, "The bridge exited"
         else:
-            yield Client(connection, connection)
+            client = Client(connection, connection)
+            client.settings_path = settings_path
+            yield client
         assert process.poll() is None, "The browser exited"
 
 
@@ -106,6 +137,7 @@ class Client:
         self.buffer = bytearray()
         self.sequence = 0
         self.modern = False
+        self.settings_path = None
 
     def send(self, data):
         if isinstance(self.writer, socket.socket):
@@ -177,7 +209,9 @@ class Client:
                 assert block["type"] == "image", block["type"]
                 images.append((block["mimeType"], base64.b64decode(block["data"], validate=True)))
         text = "\n".join(text)
-        assert result.get("isError", False) is expect_error, (tool, text[:500])
+        # NB: With expect_error=None, the call may end either way: what matters to the caller is what it left behind.
+        if expect_error is not None:
+            assert result.get("isError", False) is expect_error, (tool, text[:500])
         if expect_error:
             assert text.strip(), tool
         return text, images

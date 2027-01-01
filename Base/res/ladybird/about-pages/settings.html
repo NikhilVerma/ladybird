@@ -538,6 +538,43 @@
             }
 
             /* A list of choices or of items, in one rounded box with soft lines between its rows. */
+            .mcp-status {
+                margin: 0;
+                font-weight: 600;
+            }
+
+            .mcp-choice {
+                display: flex;
+                align-items: flex-start;
+                gap: 10px;
+                margin: 0;
+                padding: 6px 0;
+            }
+
+            .mcp-choice > span {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+            }
+
+            .mcp-copy-text {
+                width: 100%;
+                box-sizing: border-box;
+                font-family: monospace;
+            }
+
+            textarea.mcp-copy-text {
+                resize: none;
+            }
+
+            .mcp-add-site input {
+                flex: 1;
+            }
+
+            #mcp-control-grants.mcp-without-effect {
+                opacity: 0.5;
+            }
+
             .boxed-list {
                 border-radius: 10px;
                 box-shadow: inset 0 0 0 1px var(--separator);
@@ -872,6 +909,12 @@
                     </svg>
                     Startup and browsing
                 </button>
+                <button id="tab-button-agents" class="tab-button" data-tab="agents" role="tab">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M4 5h8q1 0 1 1v6q0 1-1 1H4q-1 0-1-1V6q0-1 1-1ZM8 5V2M6 8.5h.2M10 8.5h.2M6.5 11h3M1 8v2M15 8v2" />
+                    </svg>
+                    AI agents
+                </button>
                 <button id="tab-button-memory" class="tab-button" data-tab="memory" role="tab">
                     <svg viewBox="0 0 16 16" aria-hidden="true">
                         <path d="M3 3h10v10H3ZM6 6h4v4H6ZM6 1v2m4-2v2M6 13v2m4-2v2M1 6h2m-2 4h2M13 6h2m-2 4h2" />
@@ -1181,49 +1224,6 @@
                     </div>
                 </div>
 
-                <h3 class="card-title">AI agents</h3>
-                <div class="card">
-                    <div class="card-body">
-                        <div class="card-group inline-container control-row">
-                            <label for="mcp-enabled">
-                                Let AI agents control this browser (MCP)
-                                <p class="description">Connected agents can read pages and take screenshots.</p>
-                            </label>
-                            <input id="mcp-enabled" type="checkbox" switch />
-                        </div>
-                        <div id="mcp-options" class="hidden">
-                            <div class="card-group inline-container control-row">
-                                <label for="mcp-allow-navigate">
-                                    Open and navigate tabs
-                                    <p class="description">Agents can open links, visit websites, and close tabs they opened.</p>
-                                </label>
-                                <input id="mcp-allow-navigate" type="checkbox" />
-                            </div>
-                            <div class="card-group inline-container control-row">
-                                <label for="mcp-allow-interact">
-                                    Click, type, and fill forms
-                                    <p class="description">Agents can submit forms and make changes on your behalf.</p>
-                                </label>
-                                <input id="mcp-allow-interact" type="checkbox" />
-                            </div>
-                            <div class="card-group inline-container control-row">
-                                <label for="mcp-allow-evaluate">
-                                    Run JavaScript on pages
-                                    <p class="description">Scripts can read all page content, including private information, change it, and send it elsewhere.</p>
-                                </label>
-                                <input id="mcp-allow-evaluate" type="checkbox" />
-                            </div>
-                            <div class="card-group inline-container">
-                                <label for="mcp-command">
-                                    Connect
-                                    <p class="description">Use this command in your agent’s MCP settings.</p>
-                                </label>
-                                <input id="mcp-command" type="text" readonly spellcheck="false" />
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
                 <h3 class="card-title">Browsing</h3>
                 <div class="card">
                     <div class="card-body">
@@ -1253,6 +1253,201 @@
                                 </p>
                             </label>
                             <input id="enable-primary-paste" type="checkbox" switch />
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="tab-panel" id="tab-agents" data-title="AI agents">
+                <h3 class="card-title">AI agents</h3>
+                <div class="card">
+                    <div class="card-body">
+                        <div class="card-group inline-container control-row">
+                            <label for="mcp-enabled">
+                                Let AI agents operate this browser
+                                <p class="description">
+                                    AI agents such as Claude Code or Codex can connect over MCP and use this browser
+                                    for you: read pages, click, type, fill forms, and open or close tabs. You choose
+                                    below how much they may do.
+                                </p>
+                            </label>
+                            <input id="mcp-enabled" type="checkbox" switch />
+                        </div>
+                        <div class="card-group">
+                            <p id="mcp-status" class="mcp-status" role="status"></p>
+                            <p id="mcp-flag-note" class="description" hidden></p>
+                            <p id="mcp-clients" class="description"></p>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="mcp-options" class="hidden">
+                    <h3 class="card-title">Access</h3>
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="card-group" id="mcp-access-level" role="radiogroup" aria-label="Access level">
+                                <label class="mcp-choice">
+                                    <input type="radio" name="mcp-access-level" value="readOnly" />
+                                    <span>
+                                        Read only
+                                        <span class="description">Agents can look, never act.</span>
+                                    </span>
+                                </label>
+                                <label class="mcp-choice">
+                                    <input type="radio" name="mcp-access-level" value="control" />
+                                    <span>
+                                        Control
+                                        <span class="description">
+                                            Agents can also act, as far as the grants under “Agents may act” allow.
+                                        </span>
+                                    </span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3 class="card-title">Agents may look</h3>
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-read-content">
+                                    Read pages
+                                    <p class="description">Agents can read the text, links and address of the pages in your tabs. Pages can show private information.</p>
+                                </label>
+                                <input id="mcp-read-content" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-read-screenshots">
+                                    Take screenshots
+                                    <p class="description">Agents can see your tabs as pictures, with everything that is visible in them.</p>
+                                </label>
+                                <input id="mcp-read-screenshots" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-read-cookies">
+                                    Read cookies
+                                    <p class="description">Agents can read the cookies of the site in a tab. Cookies can hold your logins.</p>
+                                </label>
+                                <input id="mcp-read-cookies" type="checkbox" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3 class="card-title">Agents may act</h3>
+                    <p id="mcp-control-note" class="description" hidden>
+                        These grants have no effect while the access level is “Read only”.
+                    </p>
+                    <div class="card" id="mcp-control-grants">
+                        <div class="card-body">
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-allow-navigate">
+                                    Open and navigate tabs
+                                    <p class="description">Agents can open tabs, send your tabs to other websites, and close the tabs that they opened.</p>
+                                </label>
+                                <input id="mcp-allow-navigate" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-allow-interact">
+                                    Click, type, and fill forms
+                                    <p class="description">Agents can use pages as you do. They can submit forms, send messages and make purchases in your name.</p>
+                                </label>
+                                <input id="mcp-allow-interact" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-allow-evaluate">
+                                    Run JavaScript on pages
+                                    <p class="description">Scripts can read all page content, including private information, change it, and send it elsewhere.</p>
+                                </label>
+                                <input id="mcp-allow-evaluate" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-write-cookies">
+                                    Change cookies
+                                    <p class="description">Agents can set and delete the cookies of the site in a tab. This can sign you out, or sign you in as someone else.</p>
+                                </label>
+                                <input id="mcp-write-cookies" type="checkbox" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3 class="card-title">Sites</h3>
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="card-group">
+                                <div class="list-heading"><span>Blocked sites</span></div>
+                                <p class="description">Agents cannot see or use tabs on these sites, and cannot go to them. A site includes its subdomains.</p>
+                                <div id="mcp-blocked-sites" class="boxed-list" hidden></div>
+                                <div class="button-container mcp-add-site">
+                                    <input
+                                        id="mcp-blocked-site"
+                                        type="text"
+                                        placeholder="example.com"
+                                        aria-label="Site to add"
+                                        spellcheck="false"
+                                    />
+                                    <button id="mcp-add-blocked-site" class="secondary-button">Add</button>
+                                </div>
+                            </div>
+                            <div class="card-group">
+                                <div class="list-heading"><span>Allowed sites</span></div>
+                                <p class="description">If this list has any site, agents can use only the sites in it. Leave it empty to allow every site that is not blocked.</p>
+                                <div id="mcp-allowed-sites" class="boxed-list" hidden></div>
+                                <div class="button-container mcp-add-site">
+                                    <input
+                                        id="mcp-allowed-site"
+                                        type="text"
+                                        placeholder="example.com"
+                                        aria-label="Site to add"
+                                        spellcheck="false"
+                                    />
+                                    <button id="mcp-add-allowed-site" class="secondary-button">Add</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3 class="card-title">Connect an agent</h3>
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="card-group">
+                                <p class="description">
+                                    There is no network port: agents connect through this command, which talks to the
+                                    browser over a socket on this computer.
+                                </p>
+                                <p class="description">Socket: <span id="mcp-socket-path"></span></p>
+                            </div>
+                            <div class="card-group">
+                                <div class="list-heading">
+                                    <label for="mcp-command">Command</label>
+                                    <button class="secondary-button mcp-copy" data-copies="mcp-command">Copy</button>
+                                </div>
+                                <p class="description">Use this as the command of an MCP server in your agent’s settings.</p>
+                                <input id="mcp-command" class="mcp-copy-text" type="text" readonly spellcheck="false" />
+                            </div>
+                            <div class="card-group">
+                                <div class="list-heading">
+                                    <label for="mcp-claude-command">Claude Code</label>
+                                    <button class="secondary-button mcp-copy" data-copies="mcp-claude-command">Copy</button>
+                                </div>
+                                <p class="description">Run this in a terminal.</p>
+                                <input id="mcp-claude-command" class="mcp-copy-text" type="text" readonly spellcheck="false" />
+                            </div>
+                            <div class="card-group">
+                                <div class="list-heading">
+                                    <label for="mcp-codex-command">Codex</label>
+                                    <button class="secondary-button mcp-copy" data-copies="mcp-codex-command">Copy</button>
+                                </div>
+                                <p class="description">Run this in a terminal.</p>
+                                <input id="mcp-codex-command" class="mcp-copy-text" type="text" readonly spellcheck="false" />
+                            </div>
+                            <div class="card-group">
+                                <div class="list-heading">
+                                    <label for="mcp-json">JSON configuration</label>
+                                    <button class="secondary-button mcp-copy" data-copies="mcp-json">Copy</button>
+                                </div>
+                                <p class="description">For agents that read MCP servers from a JSON file.</p>
+                                <textarea id="mcp-json" class="mcp-copy-text" rows="7" readonly spellcheck="false"></textarea>
+                            </div>
                         </div>
                     </div>
                 </div>

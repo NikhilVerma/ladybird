@@ -106,6 +106,15 @@ pub struct SettingsValues {
     pub mcp_allow_navigate: bool,
     pub mcp_allow_interact: bool,
     pub mcp_allow_evaluate: bool,
+    pub mcp_control: bool,
+    pub mcp_read_content: bool,
+    pub mcp_read_screenshots: bool,
+    pub mcp_read_cookies: bool,
+    pub mcp_write_cookies: bool,
+    pub mcp_blocked_sites: *const FfiBytes,
+    pub mcp_blocked_site_count: usize,
+    pub mcp_allowed_sites: *const FfiBytes,
+    pub mcp_allowed_site_count: usize,
     pub translation_prefers_higher_quality: bool,
     pub enable_force_dark: bool,
     pub search_suggestions: bool,
@@ -172,6 +181,11 @@ pub enum SettingsChange {
     McpAllowNavigate(bool),
     McpAllowInteract(bool),
     McpAllowEvaluate(bool),
+    /// Sets the rule for agents that the key names to the JSON value, as the settings file would hold it.
+    McpRule {
+        key: FfiBytes,
+        value: FfiBytes,
+    },
     TranslationPrefersHigherQuality(bool),
     BackgroundNetworkingEnabled(bool),
     ContentBlockerEnabled(bool),
@@ -292,6 +306,8 @@ pub unsafe extern "C" fn webview_settings_read(
     abort_on_panic(|| {
         let values = settings.values();
         let languages = lend_texts(&values.languages);
+        let mcp_blocked_sites = lend_texts(&values.mcp_blocked_sites);
+        let mcp_allowed_sites = lend_texts(&values.mcp_allowed_sites);
         let disabled_sites = lend_texts(&values.content_blocker_disabled_sites);
         let dns_exceptions = lend_texts(&values.dns_exceptions);
 
@@ -356,6 +372,15 @@ pub unsafe extern "C" fn webview_settings_read(
             mcp_allow_navigate: values.mcp_allow_navigate,
             mcp_allow_interact: values.mcp_allow_interact,
             mcp_allow_evaluate: values.mcp_allow_evaluate,
+            mcp_control: values.mcp_control,
+            mcp_read_content: values.mcp_read_content,
+            mcp_read_screenshots: values.mcp_read_screenshots,
+            mcp_read_cookies: values.mcp_read_cookies,
+            mcp_write_cookies: values.mcp_write_cookies,
+            mcp_blocked_sites: mcp_blocked_sites.as_ptr(),
+            mcp_blocked_site_count: mcp_blocked_sites.len(),
+            mcp_allowed_sites: mcp_allowed_sites.as_ptr(),
+            mcp_allowed_site_count: mcp_allowed_sites.len(),
             translation_prefers_higher_quality: values.translation_prefers_higher_quality,
             enable_force_dark: values.enable_force_dark,
             search_suggestions: values.search_suggestions,
@@ -421,6 +446,10 @@ pub unsafe extern "C" fn webview_settings_change(settings: &mut Settings, change
         SettingsChange::McpAllowNavigate(enabled) => settings.change(|values| values.mcp_allow_navigate = enabled),
         SettingsChange::McpAllowInteract(enabled) => settings.change(|values| values.mcp_allow_interact = enabled),
         SettingsChange::McpAllowEvaluate(enabled) => settings.change(|values| values.mcp_allow_evaluate = enabled),
+        SettingsChange::McpRule { key, value } => {
+            let value: Value = serde_json::from_str(&text(value)).unwrap_or(Value::Null);
+            settings.change(|values| values.set_mcp_rule(&text(key), &value))
+        }
         SettingsChange::TranslationPrefersHigherQuality(prefers) => {
             settings.change(|values| values.translation_prefers_higher_quality = prefers)
         }
