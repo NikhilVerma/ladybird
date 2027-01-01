@@ -214,12 +214,17 @@ TEST_CASE(mcp_server_follows_the_settings_while_the_browser_runs)
     settings.set_mcp_allow_navigate(true);
     settings.set_mcp_allow_evaluate(true);
     settings.set_mcp_rule("mcpWriteCookies"sv, true);
+    settings.set_mcp_rule("mcpImportCookies"sv, true);
+    EXPECT(settings.mcp_import_cookies());
     EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot"sv);
+    EXPECT(client.call("cookies"sv, R"({"action":"import","cookies":[{"domain":"example.com","name":"a","value":"b"}]})"sv).starts_with("permission denied"sv));
     EXPECT(client.call("navigate"sv, R"({"url":"https://example.com/"})"sv).starts_with("permission denied"sv));
     EXPECT(client.call("evaluate"sv, R"({"code":"1"})"sv).starts_with("permission denied"sv));
     EXPECT(client.call("cookies"sv, R"({"action":"set","name":"a","value":"b"})"sv).starts_with("permission denied"sv));
     settings.set_mcp_allow_evaluate(false);
     settings.set_mcp_rule("mcpWriteCookies"sv, false);
+    settings.set_mcp_rule("mcpImportCookies"sv, false);
+    EXPECT(!settings.mcp_import_cookies());
 
     // Each grant to read adds or takes away its tools.
     settings.set_mcp_rule("mcpReadScreenshots"sv, false);
@@ -255,7 +260,23 @@ TEST_CASE(mcp_server_follows_the_settings_while_the_browser_runs)
     settings.set_mcp_rule("mcpWriteCookies"sv, true);
     EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs,act,wait_for,dialog,evaluate,cookies"sv);
     EXPECT(client.call("cookies"sv, R"({"action":"list"})"sv).contains("does not allow agents to read cookies"sv));
+
+    // The grant to change cookies does not cover an import, which has a grant of its own.
+    EXPECT(client.call("cookies"sv, R"({"action":"import","cookies":[]})"sv).contains("does not allow agents to import cookies"sv));
     settings.set_mcp_rule("mcpWriteCookies"sv, false);
+    settings.set_mcp_rule("mcpImportCookies"sv, true);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs,act,wait_for,dialog,evaluate,cookies"sv);
+    // NB: The list is empty, so the call fails, but no longer for want of the grant.
+    EXPECT(client.call("cookies"sv, R"({"action":"import","cookies":[]})"sv).contains("cookies is required"sv));
+    EXPECT(client.call("cookies"sv, R"({"action":"set","name":"a","value":"b"})"sv).contains("does not allow agents to change cookies"sv));
+
+    // The access level "read only" takes the grant to import away, and "control" gives it back.
+    settings.set_mcp_rule("mcpAccessLevel"sv, "readOnly"sv);
+    EXPECT(client.call("cookies"sv, R"({"action":"import","cookies":[]})"sv).starts_with("permission denied"sv));
+    settings.set_mcp_rule("mcpAccessLevel"sv, "control"sv);
+    EXPECT(client.call("cookies"sv, R"({"action":"import","cookies":[]})"sv).contains("cookies is required"sv));
+    settings.set_mcp_rule("mcpImportCookies"sv, false);
+    EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot,navigate,tabs,act,wait_for,dialog,evaluate"sv);
 
     // Switching back to "read only" immediately removes all action tools. Switching to "control" restores them.
     settings.set_mcp_rule("mcpAccessLevel"sv, "readOnly"sv);

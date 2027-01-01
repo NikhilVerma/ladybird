@@ -560,6 +560,7 @@ impl Values {
         insert("mcpReadScreenshots", self.mcp_read_screenshots.into());
         insert("mcpReadCookies", self.mcp_read_cookies.into());
         insert("mcpWriteCookies", self.mcp_write_cookies.into());
+        insert("mcpImportCookies", self.mcp_import_cookies.into());
         insert("mcpBlockedSites", json!(self.mcp_blocked_sites));
         insert("mcpAllowedSites", json!(self.mcp_allowed_sites));
         insert("window", self.window.to_json());

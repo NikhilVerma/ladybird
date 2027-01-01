@@ -21,6 +21,7 @@ const GRANTS_BY_RULE = {
     mcpReadScreenshots: "#mcp-read-screenshots",
     mcpReadCookies: "#mcp-read-cookies",
     mcpWriteCookies: "#mcp-write-cookies",
+    mcpImportCookies: "#mcp-import-cookies",
 };
 const SITE_LISTS = {
     mcpBlockedSites: "blocked",

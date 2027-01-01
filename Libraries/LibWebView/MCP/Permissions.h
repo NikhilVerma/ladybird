@@ -19,7 +19,8 @@ struct Permissions {
     enum class Tier : u8 {
         Read,
         Screenshot,
-        // Reading cookies or writing them: the one tool for both asks for the grant that each of its actions needs.
+        // Reading cookies, writing them or importing them: the one tool for all three asks for the grant that each of
+        // its actions needs.
         Cookies,
         Navigate,
         Interact,
@@ -34,6 +35,9 @@ struct Permissions {
     bool interact { false };
     bool evaluate { false };
     bool write_cookies { false };
+    // Loading cookies for any site into the browser, HttpOnly cookies among them. The cookies of another browser sign
+    // this browser in wherever that browser is signed in, so this grant is apart from the grant to change cookies.
+    bool import_cookies { false };
 
     // The hosts that agents may not use, and, if there are any, the only hosts that they may use. A host stands for its
     // subdomains too. The hosts are in lower case.
@@ -48,7 +52,7 @@ struct Permissions {
         case Tier::Screenshot:
             return screenshots;
         case Tier::Cookies:
-            return read_cookies || write_cookies;
+            return read_cookies || write_cookies || import_cookies;
         case Tier::Navigate:
             return navigate;
         case Tier::Interact:
@@ -66,6 +70,7 @@ struct Permissions {
         interact = false;
         evaluate = false;
         write_cookies = false;
+        import_cookies = false;
     }
 
     static bool is_host_of_site(StringView host, StringView site)
@@ -138,8 +143,10 @@ struct Permissions {
                 permissions.evaluate = true;
             else if (name == "write-cookies"sv)
                 permissions.write_cookies = true;
+            else if (name == "import-cookies"sv)
+                permissions.import_cookies = true;
             else
-                return Error::from_string_literal("Unknown MCP grant; the grants are read (which is read-content and read-screenshots), read-content, read-screenshots, read-cookies, navigate, interact, evaluate, and write-cookies");
+                return Error::from_string_literal("Unknown MCP grant; the grants are read (which is read-content and read-screenshots), read-content, read-screenshots, read-cookies, navigate, interact, evaluate, write-cookies, and import-cookies");
         }
         return permissions;
     }

@@ -289,6 +289,8 @@ pub struct Values {
     pub mcp_read_screenshots: bool,
     pub mcp_read_cookies: bool,
     pub mcp_write_cookies: bool,
+    /// Whether agents may load cookies for any site into the browser, such as the cookies of another browser.
+    pub mcp_import_cookies: bool,
     /// The hosts that agents may not use. A host stands for its subdomains too.
     pub mcp_blocked_sites: Vec<String>,
     /// If there are any, the only hosts that agents may use.
@@ -353,6 +355,7 @@ impl Values {
             mcp_read_screenshots: true,
             mcp_read_cookies: false,
             mcp_write_cookies: false,
+            mcp_import_cookies: false,
             mcp_blocked_sites: Vec::new(),
             mcp_allowed_sites: Vec::new(),
             languages: default_languages(),
@@ -871,12 +874,13 @@ fn parse_http_url(url: &str) -> Option<Url> {
 
 /// The host as content_blocking_site() in LibWebCommon returns it for a URL of the site.
 /// The keys of the settings that say what agents may do, other than the switch and the three first grants.
-pub const MCP_RULE_KEYS: [&str; 7] = [
+pub const MCP_RULE_KEYS: [&str; 8] = [
     "mcpAccessLevel",
     "mcpReadContent",
     "mcpReadScreenshots",
     "mcpReadCookies",
     "mcpWriteCookies",
+    "mcpImportCookies",
     "mcpBlockedSites",
     "mcpAllowedSites",
 ];
@@ -889,6 +893,7 @@ pub struct McpRules {
     read_screenshots: bool,
     read_cookies: bool,
     write_cookies: bool,
+    import_cookies: bool,
     blocked_sites: Vec<String>,
     allowed_sites: Vec<String>,
 }
@@ -922,6 +927,7 @@ impl Values {
             read_screenshots: self.mcp_read_screenshots,
             read_cookies: self.mcp_read_cookies,
             write_cookies: self.mcp_write_cookies,
+            import_cookies: self.mcp_import_cookies,
             blocked_sites: self.mcp_blocked_sites.clone(),
             allowed_sites: self.mcp_allowed_sites.clone(),
         }
@@ -933,6 +939,7 @@ impl Values {
         self.mcp_read_screenshots = rules.read_screenshots;
         self.mcp_read_cookies = rules.read_cookies;
         self.mcp_write_cookies = rules.write_cookies;
+        self.mcp_import_cookies = rules.import_cookies;
         self.mcp_blocked_sites = rules.blocked_sites;
         self.mcp_allowed_sites = rules.allowed_sites;
     }
@@ -955,6 +962,7 @@ impl Values {
             "mcpReadScreenshots" => &mut self.mcp_read_screenshots,
             "mcpReadCookies" => &mut self.mcp_read_cookies,
             "mcpWriteCookies" => &mut self.mcp_write_cookies,
+            "mcpImportCookies" => &mut self.mcp_import_cookies,
             _ => return,
         };
         if let Some(value) = value.as_bool() {

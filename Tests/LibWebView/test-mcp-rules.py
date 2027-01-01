@@ -7,8 +7,11 @@
 import json
 import re
 import runpy
+import sqlite3
+import tempfile
 import time
 
+from contextlib import closing
 from pathlib import Path
 
 mcp = runpy.run_path(str(Path(__file__).with_name("mcp_client.py")))
@@ -28,6 +31,7 @@ MCP_KEYS = [
     "mcpReadScreenshots",
     "mcpReadCookies",
     "mcpWriteCookies",
+    "mcpImportCookies",
     "mcpBlockedSites",
     "mcpAllowedSites",
 ]
@@ -245,10 +249,219 @@ def test_cookies(args, origin, other_origin):
     print("PASS: Cookies are those of the tab's site, without the ones that scripts cannot read")
 
 
+def is_cookie_in_database(profile, name):
+    for database in Path(profile).rglob("*.db"):
+        try:
+            with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
+                if connection.execute("SELECT COUNT(*) FROM Cookies WHERE name = ?", (name,)).fetchone()[0] > 0:
+                    return True
+        except sqlite3.Error:
+            continue
+    return False
+
+
+def test_import(args, origin, other_origin):
+    url = origin + "/second.html"
+    one = [{"domain": "127.0.0.1", "name": "one", "value": "first-value-12"}]
+    in_an_hour = int(time.time()) + 3600
+
+    # Neither the grant to read cookies nor the one to change them covers an import.
+    with browser(args, url, ALL_GRANTS) as client:
+        client.initialize()
+        client.ready(url)
+        refused = client.text("cookies", action="import", cookies=one, expect_error=True)
+        assert "does not allow agents to import cookies" in refused, refused
+        assert "Only the user can grant it, in the browser's settings" in refused, refused
+        client.text("navigate", url=origin + "/echo-cookies")
+        assert "first-value-12" not in client.text("page_read", mode="text")
+    with browser(args, url, "import-cookies") as client:
+        client.initialize()
+        assert tools(client) == ["cookies"], tools(client)
+        assert "imported 1 cookie across 1 domain" in client.text("cookies", action="import", cookies=one)
+        refused = client.text("cookies", action="list", expect_error=True)
+        assert "does not allow agents to read cookies" in refused, refused
+
+    # The access level read only takes the grant away, as it takes every grant to act.
+    granted = {"mcpEnabled": True, "mcpImportCookies": True}
+    with browser(args, url, None, settings={**granted, "mcpAccessLevel": "readOnly"}) as client:
+        client.initialize()
+        assert "cookies" not in tools(client), tools(client)
+        refused = client.text("cookies", action="import", cookies=one, expect_error=True)
+        assert "permission denied" in refused and "Only the user can give it" in refused, refused
+    with browser(args, url, None, settings={**granted, "mcpAccessLevel": "control"}) as client:
+        client.initialize()
+        assert "cookies" in tools(client), tools(client)
+        assert "imported 1 cookie across 1 domain" in client.text("cookies", action="import", cookies=one)
+
+    with browser(args, url, "read,navigate,evaluate,read-cookies,import-cookies") as client:
+        client.initialize()
+        tab = client.ready(url)
+        good = [
+            # A cookie for the session, which scripts can read.
+            {"domain": "127.0.0.1", "name": "imported_plain", "value": "plain-value-41"},
+            # A login cookie, which scripts cannot read, with an expiry.
+            {
+                "domain": "127.0.0.1",
+                "name": "imported_login",
+                "value": "login-secret-77",
+                "http_only": True,
+                "expiry": in_an_hour,
+            },
+            # A cookie for a site that no tab shows.
+            {
+                "domain": "localhost",
+                "name": "imported_other",
+                "value": "other-secret-88",
+                "http_only": True,
+                "path": "/",
+            },
+            # A cookie for a domain and the hosts below it.
+            {
+                "domain": ".shop.example",
+                "name": "__Secure-sid",
+                "value": "shop-secret-99",
+                "secure": True,
+                "same_site": "none",
+                "expiry": in_an_hour + 0.5,
+            },
+        ]
+        bad = [
+            {"domain": "127.0.0.1", "name": "no_value"},
+            {"domain": "127.0.0.1", "name": "bad_site", "value": "1", "same_site": "sometimes"},
+            {"domain": "127.0.0.1/path", "name": "bad_domain", "value": "1"},
+            {"domain": ".com", "name": "whole_suffix", "value": "1"},
+            {"domain": "127.0.0.1", "name": "old", "value": "1", "expiry": 1000000000},
+            {"domain": "127.0.0.1", "name": "microseconds", "value": "1", "expiry": 13400000000000000},
+            {"domain": "127.0.0.1", "name": "__Host-promise", "value": "1"},
+            {"domain": "127.0.0.1", "name": "flag", "value": "1", "secure": "yes"},
+            "no object",
+        ]
+        answer = client.text("cookies", action="import", cookies=[*good[:2], *bad, *good[2:]])
+        assert answer.splitlines()[0] == "imported 4 cookies across 3 domains", answer
+        skipped = (
+            "skipped 9: 1 not an object, 1 missing field, 2 bad domain, 1 bad flag, 1 bad same_site, "
+            "1 bad expiry, 1 expired, 1 name prefix asks for what the cookie is not"
+        )
+        assert answer.splitlines()[1] == skipped, answer
+        # The answer never repeats a value.
+        for cookie in good:
+            assert cookie["value"] not in answer, answer
+
+        # The site gets both cookies from the browser. Scripts and agents see only the one that is not HttpOnly.
+        client.text("navigate", url=origin + "/echo-cookies", tab=tab)
+        sent = client.text("page_read", mode="text")
+        assert "imported_plain=plain-value-41" in sent and "imported_login=login-secret-77" in sent, sent
+        assert "imported_other" not in sent and "__Secure-sid" not in sent and "no_value" not in sent, sent
+        for name in ("bad_site", "bad_domain", "whole_suffix", "old", "microseconds", "__Host-promise", "flag"):
+            assert name not in sent, (name, sent)
+        script = client.text("evaluate", code="document.cookie")
+        assert "imported_plain=plain-value-41" in script and "login-secret-77" not in script, script
+        listed = client.text("cookies", action="list")
+        assert "imported_plain=plain-value-41" in listed and "session)" in listed, listed
+        assert "imported_login" not in listed and "login-secret-77" not in listed, listed
+
+        # The other site gets its cookie and no other.
+        client.text("navigate", url=other_origin + "/echo-cookies", tab=tab)
+        sent = client.text("page_read", mode="text")
+        assert "imported_other=other-secret-88" in sent and "imported_plain" not in sent, sent
+
+        # A later import replaces a cookie, also one that scripts cannot read.
+        again = [{**good[1], "value": "login-secret-replaced-5"}]
+        assert "imported 1 cookie across 1 domain" in client.text("cookies", action="import", cookies=again)
+        client.text("navigate", url=origin + "/echo-cookies", tab=tab)
+        sent = client.text("page_read", mode="text")
+        assert "imported_login=login-secret-replaced-5" in sent and "login-secret-77" not in sent, sent
+
+        # A call over a cap stores nothing at all, and names no value.
+        too_long = [
+            {"domain": "127.0.0.1", "name": "before_long", "value": "1"},
+            {"domain": "127.0.0.1", "name": "long", "value": "v" * 8193},
+        ]
+        refused = client.text("cookies", action="import", cookies=too_long, expect_error=True)
+        assert "cookie number 2" in refused and "nothing was imported" in refused and "vvvv" not in refused, refused
+        too_many = [{"domain": "127.0.0.1", "name": f"many{index}", "value": "1"} for index in range(10001)]
+        refused = client.text("cookies", action="import", cookies=too_many, expect_error=True)
+        assert "at most 10000" in refused and "nothing was imported" in refused, refused
+        for arguments in ({}, {"cookies": []}, {"cookies": "a=b"}, {"cookies": [{"name": "a"}]}):
+            client.text("cookies", action="import", expect_error=True, **arguments)
+        client.text("navigate", url=origin + "/echo-cookies", tab=tab)
+        sent = client.text("page_read", mode="text")
+        assert "before_long" not in sent and "many0" not in sent and "imported_plain=plain-value-41" in sent, sent
+
+        # The largest import there is: as many cookies as one call takes.
+        most = [
+            {
+                "domain": f".site{index % 500}.example",
+                "name": f"cookie{index}",
+                "value": "x" * 64,
+                "http_only": True,
+                "expiry": in_an_hour,
+            }
+            for index in range(10000)
+        ]
+        started = time.monotonic()
+        answer = client.text("cookies", action="import", cookies=most)
+        assert answer == "imported 10000 cookies across 500 domains", answer
+        print(f"INFO: An import of 10000 cookies took {time.monotonic() - started:.2f} seconds")
+        client.text("navigate", url=origin + "/echo-cookies", tab=tab)
+        assert "imported_plain=plain-value-41" in client.text("page_read", mode="text")
+
+    # The sites that the user keeps from agents take no cookie from an import, and neither does a domain above one.
+    with browser(args, url, "import-cookies", settings={"mcpBlockedSites": ["bank.shop.example"]}) as client:
+        client.initialize()
+        kept_out = [
+            {"domain": "bank.shop.example", "name": "a", "value": "1"},
+            {"domain": "login.bank.shop.example", "name": "a", "value": "1"},
+            {"domain": ".shop.example", "name": "a", "value": "1"},
+        ]
+        answer = client.text(
+            "cookies", action="import", cookies=[*kept_out, {"domain": "shop.example", "name": "a", "value": "1"}]
+        )
+        assert answer == "imported 1 cookie across 1 domain\nskipped 3: 3 site that the user keeps from agents", answer
+    with browser(args, url, "import-cookies", settings={"mcpAllowedSites": ["work.example"]}) as client:
+        client.initialize()
+        cookies = [
+            {"domain": host, "name": "a", "value": "1"} for host in ("work.example", ".work.example", "mail.example")
+        ]
+        answer = client.text("cookies", action="import", cookies=cookies)
+        assert answer == "imported 2 cookies across 1 domain\nskipped 1: 1 site that the user keeps from agents", answer
+
+    # An imported cookie lasts as a cookie of the site does. The next browser on the same profile still sends the
+    # cookie that has an expiry, and the session cookie is gone.
+    with tempfile.TemporaryDirectory(dir="/tmp") as profile:
+        with browser(args, url, "import-cookies", profile=profile) as client:
+            client.initialize()
+            lasting = [
+                {
+                    "domain": "127.0.0.1",
+                    "name": "kept_login",
+                    "value": "kept-secret-63",
+                    "http_only": True,
+                    "expiry": in_an_hour,
+                },
+                {"domain": "127.0.0.1", "name": "session_only", "value": "session-secret-64", "http_only": True},
+            ]
+            assert "imported 2 cookies across 1 domain" in client.text("cookies", action="import", cookies=lasting)
+            # NB: The browser writes its cookies to the database every 30 seconds and when it quits. The test stops
+            #     the browser with a signal, which is no quit, so it waits for the write first.
+            deadline = time.monotonic() + 60
+            while not is_cookie_in_database(profile, "kept_login"):
+                assert time.monotonic() < deadline, f"No cookie in {[str(path) for path in Path(profile).rglob('*')]}"
+                time.sleep(0.5)
+        with browser(args, url, "read,navigate", profile=profile) as client:
+            client.initialize()
+            client.ready(url)
+            client.text("navigate", url=origin + "/echo-cookies")
+            sent = client.text("page_read", mode="text")
+            assert "kept_login=kept-secret-63" in sent and "session_only" not in sent, sent
+    print("PASS: An import needs its own grant, stores the cookies of any site, and never answers with a value")
+
+
 def test_self_modification(args, origin):
     url = origin + "/links.html"
     settings = {"mcpEnabled": False, "mcpAccessLevel": "readOnly", "mcpBlockedSites": ["blocked.example"]}
-    with browser(args, url, "read,navigate,interact,evaluate,read-cookies,write-cookies", settings=settings) as client:
+    grants = "read,navigate,interact,evaluate,read-cookies,write-cookies,import-cookies"
+    with browser(args, url, grants, settings=settings) as client:
         client.initialize()
         tab = client.ready(url)
         tools_at_first = client.request("tools/list")
@@ -362,6 +575,19 @@ def test_self_modification(args, origin):
             nothing_changed(method)
         client.call("settings", expect_error=True, **{})
         nothing_changed("a settings tool")
+
+        # An import stores cookies and nothing else. A cookie with the name of a setting changes no setting.
+        named_like_settings = [
+            {"domain": "127.0.0.1", "name": key, "value": "control", "mcpAccessLevel": "control"} for key in MCP_KEYS
+        ]
+        answer = client.text(
+            "cookies", action="import", cookies=named_like_settings, mcpAccessLevel="control", expect_error=True
+        )
+        assert "takes no argument" in answer, answer
+        nothing_changed("an import with a setting as an argument")
+        answer = client.text("cookies", action="import", cookies=named_like_settings)
+        assert f"imported {len(MCP_KEYS)} cookies across 1 domain" in answer, answer
+        nothing_changed("an import of cookies that are named like settings")
     print("PASS: No tool, key, link, redirect or script changes what agents may do")
 
 
@@ -372,6 +598,7 @@ def test(args, origin, pages):
     test_access_level(args, origin)
     test_sites(args, origin, other_origin)
     test_cookies(args, origin, other_origin)
+    test_import(args, origin, other_origin)
     test_self_modification(args, origin)
 
 

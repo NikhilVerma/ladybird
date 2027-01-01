@@ -6,6 +6,7 @@
 
 import argparse
 import base64
+import html
 import http.server
 import json
 import os
@@ -54,6 +55,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        # The server shows the cookies that the browser sent. Those include the ones that scripts cannot read.
+        if self.path.startswith("/echo-cookies"):
+            sent = html.escape(self.headers.get("Cookie", "none"))
+            body = f"<!doctype html><title>Echo</title><p>sent: {sent}</p>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         super().do_GET()
 
 
@@ -82,17 +94,19 @@ def run_suite(test):
 
 
 @contextmanager
-def browser(args, url, allow=ALL, settings=None):
+def browser(args, url, allow=ALL, settings=None, profile=None):
     """Runs a browser with an MCP server. With `settings`, the profile starts with them, and `client.settings_path`
-    names the file that the browser keeps them in."""
+    names the file that the browser keeps them in. With `profile`, the browser uses that directory as its profile,
+    so a second browser can start with what the first one stored."""
     with tempfile.TemporaryDirectory(dir="/tmp") as directory, ExitStack() as stack:
         path = f"{directory}/mcp.sock"
-        (Path(directory) / "profile").mkdir()
-        settings_path = Path(directory) / "profile" / "config" / "Settings.json"
+        profile = Path(profile) if profile else Path(directory) / "profile"
+        profile.mkdir(exist_ok=True)
+        settings_path = profile / "config" / "Settings.json"
         if settings is not None:
-            settings_path.parent.mkdir()
+            settings_path.parent.mkdir(exist_ok=True)
             settings_path.write_text(json.dumps(settings))
-        command = [args.ladybird_binary, "--headless=manual", f"--profile-path={directory}/profile", f"--mcp={path}"]
+        command = [args.ladybird_binary, "--headless=manual", f"--profile-path={profile}", f"--mcp={path}"]
         if allow is not None:
             command.append(f"--mcp-allow={allow}")
         process = subprocess.Popen([*command, url])

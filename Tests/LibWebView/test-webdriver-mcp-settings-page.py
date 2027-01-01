@@ -26,6 +26,7 @@ GRANTS = {
     "#mcp-allow-interact": ("mcpAllowInteract", False),
     "#mcp-allow-evaluate": ("mcpAllowEvaluate", False),
     "#mcp-write-cookies": ("mcpWriteCookies", False),
+    "#mcp-import-cookies": ("mcpImportCookies", False),
 }
 
 

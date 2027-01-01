@@ -295,12 +295,14 @@ public:
     bool mcp_read_screenshots() const { return m_mcp_read_screenshots; }
     bool mcp_read_cookies() const { return m_mcp_read_cookies; }
     bool mcp_write_cookies() const { return m_mcp_write_cookies; }
+    bool mcp_import_cookies() const { return m_mcp_import_cookies; }
     // The hosts that agents may not use, and, if there are any, the only hosts that they may use. A host stands for its
     // subdomains too.
     Vector<String> const& mcp_blocked_sites() const { return m_mcp_blocked_sites; }
     Vector<String> const& mcp_allowed_sites() const { return m_mcp_allowed_sites; }
     // Sets the rule that the key names to the JSON value, as the settings file holds it: mcpAccessLevel ("readOnly" or
-    // "control"), mcpReadContent, mcpReadScreenshots, mcpReadCookies, mcpWriteCookies, mcpBlockedSites, mcpAllowedSites.
+    // "control"), mcpReadContent, mcpReadScreenshots, mcpReadCookies, mcpWriteCookies, mcpImportCookies, mcpBlockedSites,
+    // mcpAllowedSites.
     void set_mcp_rule(StringView key, JsonValue const&);
 
     Vector<String> const& languages() const { return m_languages; }
@@ -411,6 +413,7 @@ private:
     bool m_mcp_read_screenshots { true };
     bool m_mcp_read_cookies { false };
     bool m_mcp_write_cookies { false };
+    bool m_mcp_import_cookies { false };
     Vector<String> m_mcp_blocked_sites;
     Vector<String> m_mcp_allowed_sites;
     Vector<String> m_languages;

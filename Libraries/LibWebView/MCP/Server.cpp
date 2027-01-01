@@ -576,6 +576,7 @@ public:
             permissions.interact = settings.mcp_allow_interact();
             permissions.evaluate = settings.mcp_allow_evaluate();
             permissions.write_cookies = settings.mcp_write_cookies();
+            permissions.import_cookies = settings.mcp_import_cookies();
             // The access level decides first: while agents may only look, no grant to act counts.
             if (!settings.mcp_control())
                 permissions.forbid_control();

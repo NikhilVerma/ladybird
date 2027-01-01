@@ -138,6 +138,7 @@ void Settings::take_values(FFI::SettingsValues const& values, FFI::SettingsChang
     m_mcp_read_screenshots = values.mcp_read_screenshots;
     m_mcp_read_cookies = values.mcp_read_cookies;
     m_mcp_write_cookies = values.mcp_write_cookies;
+    m_mcp_import_cookies = values.mcp_import_cookies;
     m_mcp_blocked_sites = to_strings(values.mcp_blocked_sites, values.mcp_blocked_site_count);
     m_mcp_allowed_sites = to_strings(values.mcp_allowed_sites, values.mcp_allowed_site_count);
     m_translation_prefers_higher_quality = values.translation_prefers_higher_quality;
