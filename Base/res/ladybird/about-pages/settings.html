@@ -544,17 +544,29 @@
             }
 
             .mcp-choice {
-                display: flex;
-                align-items: flex-start;
-                gap: 10px;
+                display: grid;
+                grid-template-columns: auto 1fr;
+                column-gap: 10px;
+                row-gap: 2px;
+                align-items: center;
                 margin: 0;
                 padding: 6px 0;
             }
 
-            .mcp-choice > span {
-                display: flex;
-                flex-direction: column;
-                gap: 2px;
+            .mcp-choice input {
+                grid-row: 1;
+                grid-column: 1;
+                margin: 0;
+            }
+
+            .mcp-choice-title {
+                grid-row: 1;
+                grid-column: 2;
+            }
+
+            .mcp-choice .description {
+                grid-row: 2;
+                grid-column: 2;
             }
 
             .mcp-copy-text {
@@ -1288,18 +1300,14 @@
                             <div class="card-group" id="mcp-access-level" role="radiogroup" aria-label="Access level">
                                 <label class="mcp-choice">
                                     <input type="radio" name="mcp-access-level" value="readOnly" />
-                                    <span>
-                                        Read only
-                                        <span class="description">Agents can look, never act.</span>
-                                    </span>
+                                    <span class="mcp-choice-title">Read only</span>
+                                    <span class="description">Agents can look, never act.</span>
                                 </label>
                                 <label class="mcp-choice">
                                     <input type="radio" name="mcp-access-level" value="control" />
-                                    <span>
-                                        Control
-                                        <span class="description">
-                                            Agents can also act, as far as the grants under “Agents may act” allow.
-                                        </span>
+                                    <span class="mcp-choice-title">Control</span>
+                                    <span class="description">
+                                        Agents can also act, as far as the grants under “Agents may act” allow.
                                     </span>
                                 </label>
                             </div>
