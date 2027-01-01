@@ -20,6 +20,7 @@
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/MCP/Server.h>
 #include <LibWebView/MCP/Tools.h>
+#include <LibWebView/Settings.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
 
@@ -157,12 +158,33 @@ enum class AllowOwnBlankTab : u8 {
     Yes,
 };
 
+// Whether the tab shows an empty starting page: about:blank or the browser's new-tab page. A browser that opens on such
+// a page has one tab that no agent chose, so navigate accepts it as a place to go from, whoever opened it. It stays out
+// of reading and acting, since it has no content a site put there.
+static bool is_blank_start_page(ViewImplementation const& view)
+{
+    if (!is_tab(view) || view.is_private() == IsPrivate::Yes)
+        return false;
+    auto const& url = view.url();
+    if (url == Application::settings().new_tab_page_url() || url == Settings::default_new_tab_page_url())
+        return true;
+    return url.scheme() == "about"sv && url.serialize_path() == "blank"sv;
+}
+
+enum class AllowBlankStartPage : u8 {
+    No,
+    Yes,
+};
+
 // NB: The blank tab that a client opened shows no website yet. The client may send it to one, and nothing else.
-static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject const& arguments, ToolCompletion& on_complete, AllowOwnBlankTab allow_own_blank_tab)
+static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject const& arguments, ToolCompletion& on_complete, AllowOwnBlankTab allow_own_blank_tab, AllowBlankStartPage allow_blank_start_page = AllowBlankStartPage::No)
 {
     auto& server = session.server();
     auto may_use = [&](ViewImplementation const& view) {
         if (is_tab_visible_to_agents(server, view))
+            return true;
+        // A navigate to a URL may leave an empty starting page behind, whoever opened it.
+        if (allow_blank_start_page == AllowBlankStartPage::Yes && is_blank_start_page(view))
             return true;
         if (allow_own_blank_tab != AllowOwnBlankTab::Yes)
             return false;
@@ -247,7 +269,7 @@ static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject co
         answer_that_tab_is_blocked(*view);
         return {};
     }
-    if (!is_tab_visible_to_agents(server, *view)) {
+    if (!may_use(*view)) {
         on_complete(ToolResult::error("the active tab shows a page that agents cannot use (a page of the browser, a file, or a private window): pass a tab from tabs_list, or open one with tabs action=\"open\""_string));
         return {};
     }
@@ -855,7 +877,7 @@ static void run_navigate(Session& session, JsonObject const& arguments, ToolComp
         session.last_tab = view->view_id();
         note = MUST(String::formatted("opened {}", tab_id(*view)));
     } else {
-        view = resolve_tab(session, arguments, on_complete, AllowOwnBlankTab::Yes);
+        view = resolve_tab(session, arguments, on_complete, AllowOwnBlankTab::Yes, AllowBlankStartPage::Yes);
         if (!view.has_value())
             return;
     }

@@ -103,6 +103,28 @@ def test_access_level(args, origin):
     print("PASS: The access level read only overrides every grant to act, and outside edits of the file grant nothing")
 
 
+def test_blank_start_page(args, origin):
+    url = origin + "/form.html"
+    # A browser that starts on about:blank has one tab, and no agent opened it. navigate takes that tab to a website.
+    with browser(args, "about:blank", "read,navigate") as client:
+        client.initialize()
+        client.call("page_read", expect_error=True, **{})
+        answer = client.text("navigate", url=url)
+        assert url in answer and "agents cannot use" not in answer, answer
+        tab = client.ready(url)
+        assert re.findall(r"\bt\d+\b", client.text("tabs_list")) == [tab], client.text("tabs_list")
+        assert "Registration" in client.text("page_read")
+    # The blank tab gives no grant. A client that may only read gets the answer about the missing grant.
+    with browser(args, "about:blank", "read") as client:
+        client.initialize()
+        assert "navigate" not in tools(client), tools(client)
+        refused = client.text("navigate", url=url, expect_error=True)
+        assert 'permission denied: navigate needs the "navigate" grant' in refused, refused
+        assert "agents cannot use" not in refused, refused
+        assert url not in client.text("tabs_list"), client.text("tabs_list")
+    print("PASS: navigate leaves a blank start page for a website, and only with the navigate grant")
+
+
 def test_sites(args, origin, blocked_origin):
     url = origin + "/form.html"
     blocked_url = blocked_origin + "/form.html"
@@ -596,6 +618,7 @@ def test(args, origin, pages):
     other_origin = origin.replace("127.0.0.1", "localhost")
     test_grants(args, origin)
     test_access_level(args, origin)
+    test_blank_start_page(args, origin)
     test_sites(args, origin, other_origin)
     test_cookies(args, origin, other_origin)
     test_import(args, origin, other_origin)
