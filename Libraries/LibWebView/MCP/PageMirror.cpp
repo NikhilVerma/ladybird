@@ -6,6 +6,7 @@
 
 #include <AK/CharacterTypes.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
 #include <LibCore/Timer.h>
@@ -21,6 +22,7 @@ namespace WebView::MCP {
 static constexpr auto refresh_timeout = AK::Duration::from_seconds(5);
 static constexpr size_t longest_name_in_code_points = 300;
 static constexpr size_t longest_name_from_content_in_code_points = 120;
+static constexpr size_t longest_name_of_a_container_in_code_points = 40;
 // What one snapshot may cost the browser, however large the page is and whatever it says of itself.
 static constexpr size_t most_nodes_visited_per_snapshot = 400000;
 static constexpr size_t most_bytes_per_snapshot = 8 * MiB;
@@ -128,6 +130,22 @@ static bool has_actionable_role(AccessibilityNodeData const& node)
     return is_one_of(node.role, roles);
 }
 
+// Some sites put the label of a control into the page twice, once hidden to hold the control's width, and the name
+// then reads "IssuesIssues (907)". The copy in front is dropped.
+static StringView without_doubled_start(StringView name)
+{
+    if (name.length() < 6 || !is_ascii_upper_alpha(name[0]))
+        return name;
+    for (size_t length = name.length() / 2; length >= 3; --length) {
+        // NB: The halves are compared as bytes, so they start where characters do.
+        if ((static_cast<u8>(name[length]) & 0xC0) == 0x80)
+            continue;
+        if (name.substring_view(0, length) == name.substring_view(length, length))
+            return name.substring_view(length);
+    }
+    return name;
+}
+
 static bool is_block(AccessibilityNodeData const& node)
 {
     return !node.display.is_empty() && !node.display.starts_with("inline"sv) && node.display != "contents"sv;
@@ -224,8 +242,11 @@ public:
     // the text inside it.
     String name_of(AccessibilityNodeData const& node)
     {
-        if (!node.name.is_empty())
-            return collapse_whitespace(node.name, longest_name_in_code_points);
+        if (!node.name.is_empty()) {
+            // A clickable row or card is named by all the text in it, which the lines of what it holds say again.
+            auto holds_controls = m_options.mode == SnapshotOptions::Mode::Interactive && node.has_click_listener && !has_actionable_role(node) && has_actionable_descendant(node);
+            return collapse_whitespace(without_doubled_start(node.name), holds_controls ? longest_name_of_a_container_in_code_points : longest_name_in_code_points);
+        }
         if (!is_actionable(node) && node.heading_level == 0 && !is_announcement(node))
             return {};
         // NB: The text inside a select is the text of all its options, which names nothing.
@@ -322,7 +343,8 @@ public:
         if (node.is_focused)
             builder.append(" focused"sv);
 
-        if (m_options.urls && !details.url.is_empty()) {
+        // A link without a name is told apart by where it goes.
+        if ((m_options.urls || (name.is_empty() && node.role == "link"sv)) && !details.url.is_empty()) {
             if (auto target = short_link_target(details.url); !target.is_empty())
                 builder.appendff(" -> {}", target);
         }
@@ -420,6 +442,10 @@ private:
             m_text_is_broken = true;
         }
 
+        static constexpr Array items { "link"sv, "listitem"sv, "button"sv, "cell"sv, "gridcell"sv, "columnheader"sv, "rowheader"sv, "option"sv, "tab"sv, "menuitem"sv };
+        auto is_item = is_one_of(node->role, items);
+        if (is_item)
+            m_text_crossed_an_item = true;
         auto in_select = is_select(*node);
         auto is_heading = node->heading_level > 0;
         if (in_select)
@@ -431,6 +457,8 @@ private:
             for (auto child_id : node->child_ids)
                 visit(child_id, print ? depth + 1 : depth, print ? name : parent_name, false);
         }
+        if (is_item)
+            m_text_crossed_an_item = true;
         if (in_select)
             --m_select_depth;
         if (is_heading)
@@ -448,10 +476,20 @@ private:
             return;
         // Adjacent text leaves read as one text.
         if (!m_text_is_broken && !m_entries.is_empty() && m_entries.last().is_text && m_entries.last().depth == depth) {
-            m_entries.last().raw_text.append(node.name);
-            m_bytes += node.name.bytes().size();
+            // The texts of two items in a row, such as two links of a menu, are two words.
+            auto& text = m_entries.last().raw_text;
+            auto name = node.name.bytes_as_string_view();
+            if (exchange(m_text_crossed_an_item, false) && !text.is_empty() && !name.is_empty()) {
+                auto last = static_cast<u8>(text.string_view()[text.length() - 1]);
+                auto first = static_cast<u8>(name[0]);
+                if (!is_ascii_space(last) && (is_ascii_alphanumeric(first) || first >= 0x80))
+                    text.append(' ');
+            }
+            text.append(node.name);
+            m_bytes += node.name.bytes().size() + 1;
             return;
         }
+        m_text_crossed_an_item = false;
         if (node.name.bytes_as_string_view().is_whitespace())
             return;
         Entry entry;
@@ -595,6 +633,8 @@ private:
     HashMap<i64, bool> m_wrapper_is_actionable;
     // Whether the next text leaf starts a text of its own instead of continuing the one before it.
     bool m_text_is_broken { true };
+    // Whether an item such as a link or a list item started or ended since the last text leaf.
+    bool m_text_crossed_an_item { false };
     size_t m_select_depth { 0 };
     i32 m_heading_level { 0 };
     size_t m_nodes_visited { 0 };
@@ -766,6 +806,8 @@ void PageMirror::did_receive_delta(u64 base_sequence, u64 sequence, EncodedAcces
         return;
     }
 
+    // NB: A change that cannot be applied is still a sign that the page changes.
+    m_last_page_change_time = MonotonicTime::now();
     auto delta = encoded_delta.decode();
     if (delta.is_error() || !m_tree->apply_delta(delta.value(), base_sequence, sequence).has_value()) {
         // A change to a tree the mirror does not hold: Start over from the whole tree, unless it is on its way.
@@ -886,8 +928,39 @@ ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& 
         auto whole_page_options = options;
         whole_page_options.region = SnapshotOptions::Region::Page;
         auto whole_page_lines = TRY(snapshot_lines(whole_page_options));
-        if (whole_page_lines.size() > lines.size())
-            notes.append(MUST(String::formatted("--- {} more lines outside the viewport: page_read region=\"page\" ---", whole_page_lines.size() - lines.size())));
+        if (whole_page_lines.size() > lines.size()) {
+            // What is left out, so that an agent can tell a page that goes on from one with a few stray links.
+            HashTable<i64> shown;
+            for (auto const& line : lines)
+                shown.set(line.node_id);
+            size_t links = 0;
+            size_t controls = 0;
+            size_t headings = 0;
+            for (auto const& line : whole_page_lines) {
+                if (shown.contains(line.node_id))
+                    continue;
+                if (line.text.starts_with_bytes("link"sv))
+                    ++links;
+                else if (line.text.starts_with_bytes("heading"sv))
+                    ++headings;
+                else if (line.text.contains(" [e"sv))
+                    ++controls;
+            }
+            StringBuilder kinds;
+            auto add_kind = [&](size_t count, StringView one, StringView many) {
+                if (count == 0)
+                    return;
+                kinds.appendff("{}{} {}", kinds.is_empty() ? ""sv : ", "sv, count, count == 1 ? one : many);
+            };
+            add_kind(headings, "heading"sv, "headings"sv);
+            add_kind(links, "link"sv, "links"sv);
+            add_kind(controls, "other control"sv, "other controls"sv);
+            auto more = whole_page_lines.size() - lines.size();
+            if (kinds.is_empty())
+                notes.append(MUST(String::formatted("--- {} more lines outside the viewport: page_read region=\"page\" ---", more)));
+            else
+                notes.append(MUST(String::formatted("--- {} more lines outside the viewport ({}): page_read region=\"page\" ---", more, kinds.string_view())));
+        }
     }
 
     StringBuilder body;

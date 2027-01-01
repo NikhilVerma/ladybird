@@ -108,7 +108,10 @@ Optional<i64> resolve_ref(PageMirror const&, StringView ref, ToolCompletion&);
 
 // Fetches a fresh tree for the tab, then answers with its snapshot.
 // A scope given as a ref is resolved against that fresh tree.
-void read_page(Session&, ViewImplementation&, SnapshotOptions, ToolCompletion, Optional<String> note = {}, Optional<String> scope_ref = {});
+// A page often fills itself in right after it loads, or right after something was done to it. The read waits a
+// little for the page to go quiet, and says so when the page still changes after that. `just_loaded` is for a caller
+// that has just seen a load finish: the wait then starts from the first tree the page sends.
+void read_page(Session&, ViewImplementation&, SnapshotOptions, ToolCompletion, Optional<String> note = {}, Optional<String> scope_ref = {}, bool just_loaded = false);
 
 // Waits for a load that the caller is about to start in the view. Create it first, so that it sees the load start.
 enum class LoadOutcome : u8 {

@@ -229,6 +229,7 @@ if (NOT WIN32)
         TestInspectDOMTree.cpp
         TestLinkHoverStatus.cpp
         TestLocalFileNavigation.cpp
+        TestMCPSettings.cpp
         TestMessagesToUnloadedPage.cpp
         TestNavigationDownloads.cpp
         TestNavigationFetch.cpp

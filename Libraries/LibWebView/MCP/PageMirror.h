@@ -15,10 +15,10 @@
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <LibCore/Forward.h>
+#include <LibURL/URL.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebCommon/WebView/AccessibilityNodeData.h>
 #include <LibWebView/AccessibilityTreeManager.h>
-#include <LibURL/URL.h>
 #include <LibWebView/Forward.h>
 
 namespace WebView::MCP {
@@ -85,6 +85,8 @@ public:
     AccessibilityTreeManager const& tree() const { return *m_tree; }
     // When the tree held last changed, for a caller that waits for the page to settle.
     MonotonicTime last_change_time() const { return m_last_change_time; }
+    // When the page last sent a change to the tree held, if it has. A whole tree that was asked for is no change.
+    Optional<MonotonicTime> last_page_change_time() const { return m_last_page_change_time; }
     Function<void()> on_change;
 
     // The lines of a snapshot, without the header and the wrapper.
@@ -126,6 +128,7 @@ private:
     u64 m_view_id { 0 };
     NonnullOwnPtr<AccessibilityTreeManager> m_tree;
     MonotonicTime m_last_change_time;
+    Optional<MonotonicTime> m_last_page_change_time;
     Vector<OnRefreshed> m_refresh_waiters;
     RefPtr<Core::Timer> m_refresh_timeout;
     // The document the tree held is of, and the one that a refresh under way asked.

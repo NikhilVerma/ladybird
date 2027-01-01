@@ -204,46 +204,114 @@ Optional<i64> resolve_ref(PageMirror const& mirror, StringView ref, ToolCompleti
     return node_id;
 }
 
-void read_page(Session& session, ViewImplementation& view, SnapshotOptions options, ToolCompletion on_complete, Optional<String> note, Optional<String> scope_ref)
+namespace {
+
+// The page is quiet once it has sent no change for this long.
+constexpr auto quiet_time_of_a_page = AK::Duration::from_milliseconds(300);
+constexpr auto longest_wait_for_a_quiet_page = AK::Duration::from_milliseconds(2500);
+
+// Calls back once the page has been quiet for a while, with false, or once the wait has been too long, with true.
+class QuietWaiter : public RefCounted<QuietWaiter> {
+public:
+    QuietWaiter(PageMirror& mirror, bool just_loaded, Function<void(bool)> on_done)
+        : m_mirror(mirror.make_weak_ptr())
+        , m_just_loaded(just_loaded)
+        , m_started_at(MonotonicTime::now())
+        , m_on_done(move(on_done))
+    {
+    }
+
+    void check()
+    {
+        if (!m_mirror)
+            return done(false);
+        auto now = MonotonicTime::now();
+        // NB: The tree that a read asks for is no change of the page. Right after a load it is the first the page
+        //     says of itself, and what the page fills in comes after it.
+        auto last_change = m_just_loaded ? Optional<MonotonicTime> { m_mirror->last_change_time() } : m_mirror->last_page_change_time();
+        if (!last_change.has_value() || now - *last_change >= quiet_time_of_a_page)
+            return done(false);
+        if (now - m_started_at >= longest_wait_for_a_quiet_page)
+            return done(true);
+        if (!m_timer) {
+            m_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(50), [self = NonnullRefPtr { *this }] { self->check(); });
+            m_timer->start();
+        }
+    }
+
+private:
+    void done(bool still_changes)
+    {
+        NonnullRefPtr protect { *this };
+        if (auto timer = move(m_timer)) {
+            timer->stop();
+            timer->on_timeout = nullptr;
+        }
+        if (auto on_done = move(m_on_done))
+            on_done(still_changes);
+    }
+
+    WeakPtr<PageMirror> m_mirror;
+    bool m_just_loaded { false };
+    MonotonicTime m_started_at;
+    Function<void(bool)> m_on_done;
+    RefPtr<Core::Timer> m_timer;
+};
+
+}
+
+void read_page(Session& session, ViewImplementation& view, SnapshotOptions options, ToolCompletion on_complete, Optional<String> note, Optional<String> scope_ref, bool just_loaded)
 {
     auto& mirror = session.server().mirror_for(view);
-    mirror.refresh([weak_session = session.make_weak_ptr(), weak_mirror = mirror.make_weak_ptr(), options = move(options), on_complete = move(on_complete), note = move(note), scope_ref = move(scope_ref)](ErrorOr<void> result) mutable {
-        auto view = weak_mirror ? ViewImplementation::find_view_by_id(weak_mirror->view_id()) : Optional<ViewImplementation&> {};
-        if (!weak_session || !view.has_value()) {
-            on_complete(ToolResult::error("the tab is closed: call tabs_list"_string));
+    mirror.refresh([weak_session = session.make_weak_ptr(), weak_mirror = mirror.make_weak_ptr(), options = move(options), on_complete = move(on_complete), note = move(note), scope_ref = move(scope_ref), just_loaded](ErrorOr<void> first_result) mutable {
+        if (first_result.is_error() || !weak_mirror) {
+            on_complete(ToolResult::error(MUST(String::formatted("cannot read the page ({}): call page_read again", first_result.is_error() ? MUST(String::formatted("{}", first_result.error())) : "the tab is closed"_string))));
             return;
         }
-        // NB: The tab may have gone elsewhere since the call began. What it shows now decides, and only a tree of
-        //     the document it shows now is read.
-        if (!is_tab_visible_to_agents(weak_session->server(), *view)) {
-            on_complete(ToolResult::error("the tab now shows a page that agents cannot read: call tabs_list"_string));
-            return;
-        }
-        if (result.is_error() || !weak_mirror->has_tree()) {
-            on_complete(ToolResult::error(MUST(String::formatted("cannot read the page ({}): call page_read again", result.is_error() ? MUST(String::formatted("{}", result.error())) : "the page changed while it was read"_string))));
-            return;
-        }
-        if (scope_ref.has_value()) {
-            // NB: A ref is read against the tree that is fresh now.
-            options.scope = weak_mirror->node_id_for_ref(*scope_ref);
-            if (!options.scope.has_value()) {
-                on_complete(ToolResult::error(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *scope_ref))));
+        auto waiter = adopt_ref(*new QuietWaiter(*weak_mirror, just_loaded, [weak_session, weak_mirror, options = move(options), on_complete = move(on_complete), note = move(note), scope_ref = move(scope_ref)](bool still_changes) mutable {
+            ErrorOr<void> result {};
+            if (still_changes) {
+                auto still_changing_note = "--- the page still changes: what you look for may come later. Call wait_for with it, or page_read again ---"_string;
+                note = note.has_value() ? MUST(String::formatted("{}\n{}", *note, still_changing_note)) : still_changing_note;
+            }
+            auto view = weak_mirror ? ViewImplementation::find_view_by_id(weak_mirror->view_id()) : Optional<ViewImplementation&> {};
+            if (!weak_session || !view.has_value()) {
+                on_complete(ToolResult::error("the tab is closed: call tabs_list"_string));
                 return;
             }
-            if (!weak_mirror->tree().node(*options.scope)) {
-                on_complete(ToolResult::error(PageMirror::stale_ref_message(scope_ref->bytes_as_string_view().trim_whitespace())));
+            // NB: The tab may have gone elsewhere since the call began. What it shows now decides, and only a tree of
+            //     the document it shows now is read.
+            if (!is_tab_visible_to_agents(weak_session->server(), *view)) {
+                on_complete(ToolResult::error("the tab now shows a page that agents cannot read: call tabs_list"_string));
                 return;
             }
-        }
-        auto snapshot = weak_mirror->snapshot_text(options);
-        if (snapshot.is_error()) {
-            on_complete(ToolResult::error(snapshot.release_error().message));
-            return;
-        }
-        if (note.has_value())
-            on_complete(ToolResult::text(MUST(String::formatted("{}\n{}", *note, snapshot.value()))));
-        else
-            on_complete(ToolResult::text(snapshot.release_value()));
+            if (result.is_error() || !weak_mirror->has_tree()) {
+                on_complete(ToolResult::error(MUST(String::formatted("cannot read the page ({}): call page_read again", result.is_error() ? MUST(String::formatted("{}", result.error())) : "the page changed while it was read"_string))));
+                return;
+            }
+            if (scope_ref.has_value()) {
+                // NB: A ref is read against the tree that is fresh now.
+                options.scope = weak_mirror->node_id_for_ref(*scope_ref);
+                if (!options.scope.has_value()) {
+                    on_complete(ToolResult::error(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *scope_ref))));
+                    return;
+                }
+                if (!weak_mirror->tree().node(*options.scope)) {
+                    on_complete(ToolResult::error(PageMirror::stale_ref_message(scope_ref->bytes_as_string_view().trim_whitespace())));
+                    return;
+                }
+            }
+            auto snapshot = weak_mirror->snapshot_text(options);
+            if (snapshot.is_error()) {
+                on_complete(ToolResult::error(snapshot.release_error().message));
+                return;
+            }
+            if (note.has_value())
+                on_complete(ToolResult::text(MUST(String::formatted("{}\n{}", *note, snapshot.value()))));
+            else
+                on_complete(ToolResult::text(snapshot.release_value()));
+        }));
+        waiter->check();
     });
 }
 
@@ -268,12 +336,10 @@ public:
                 //     last start is the end of the load waited for.
                 self->m_saw_start = true;
                 self->m_saw_finish = false;
-                self->m_quiet_checks = 0;
-            },
+                self->m_quiet_checks = 0; },
             .on_load_finish = [self = NonnullRefPtr { *this }](auto const&) {
                 if (self->m_saw_start)
-                    self->m_saw_finish = true;
-            },
+                    self->m_saw_finish = true; },
         });
         m_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(50), [self = NonnullRefPtr { *this }] { self->check(); });
         m_timer->start();
@@ -367,7 +433,7 @@ static void navigate_and_read(Session& session, ViewImplementation& view, Functi
             on_complete(ToolResult::error("the tab now shows a page that agents cannot read (a page of the browser, or a file)"_string));
             return;
         }
-        read_page(*weak_session, *view, {}, move(on_complete), notes.is_empty() ? Optional<String> {} : Optional<String> { notes.to_string_without_validation() });
+        read_page(*weak_session, *view, {}, move(on_complete), notes.is_empty() ? Optional<String> {} : Optional<String> { notes.to_string_without_validation() }, {}, true);
     });
     start_navigation(view);
 }
