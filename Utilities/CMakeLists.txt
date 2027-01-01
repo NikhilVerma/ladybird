@@ -14,6 +14,7 @@ if (WIN32)
 endif()
 
 ladybird_utility(test262-runner SOURCES test262-runner.cpp LIBS LibJSStandalone LibMain)
+ladybird_utility(ladybird-mcp SOURCES ladybird-mcp.cpp LIBS LibMain)
 ladybird_utility(dump-html-tokens SOURCES dump-html-tokens.cpp LIBS LibMain LibWeb)
 ladybird_utility(dump-html-tree SOURCES dump-html-tree.cpp LIBS LibMain LibWeb LibJS LibGC LibGfx LibIPC LibURL)
 

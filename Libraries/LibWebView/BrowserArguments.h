@@ -38,6 +38,8 @@ struct WEBVIEW_API BrowserArguments {
     bool disable_scripting { false };
     bool disable_sql_database { false };
     Optional<u16> devtools_port;
+    Optional<ByteString> mcp_socket_path;
+    ByteString mcp_allowed_tiers { "read"sv };
     Vector<StringView> debug_processes;
     Optional<StringView> profile_process;
     Optional<StringView> profile_tool;

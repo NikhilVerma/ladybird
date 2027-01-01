@@ -396,6 +396,10 @@ impl Values {
             self.new_tab_page_url = url.as_str().to_owned();
         }
         set(&mut self.restore_previous_session, json.bool("restorePreviousSession"));
+        set(&mut self.mcp_enabled, json.bool("mcpEnabled"));
+        set(&mut self.mcp_allow_navigate, json.bool("mcpAllowNavigate"));
+        set(&mut self.mcp_allow_interact, json.bool("mcpAllowInteract"));
+        set(&mut self.mcp_allow_evaluate, json.bool("mcpAllowEvaluate"));
         set(&mut self.languages, json.get("languages").map(languages_from_json));
         set(
             &mut self.translation_prefers_higher_quality,
@@ -539,6 +543,10 @@ impl Values {
         }
         insert("newTabPageURL", self.new_tab_page_url.as_str().into());
         insert("restorePreviousSession", self.restore_previous_session.into());
+        insert("mcpEnabled", self.mcp_enabled.into());
+        insert("mcpAllowNavigate", self.mcp_allow_navigate.into());
+        insert("mcpAllowInteract", self.mcp_allow_interact.into());
+        insert("mcpAllowEvaluate", self.mcp_allow_evaluate.into());
         insert("window", self.window.to_json());
         insert("languages", json!(self.languages));
         insert(

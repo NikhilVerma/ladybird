@@ -201,6 +201,12 @@ impl SettingsPage {
     }
 
     fn did_change(&mut self, changes: SettingsChanges) {
+        // Restore the checkboxes even when a failed write left the permissions unchanged.
+        if changes.save_failed
+            && let Some(shown) = &mut self.shown
+        {
+            shown.retain(|key, _| !key.starts_with("mcp"));
+        }
         self.actions.push_back(SettingsPageAction::DidChangeSettings(changes));
     }
 
@@ -223,7 +229,7 @@ impl SettingsPage {
     /// Sends the page what is another than what it was last sent.
     pub fn send_changes(&mut self, settings: &Settings, browser: &Browser) {
         let Some(shown) = &self.shown else { return };
-        let current = settings_shown_on_page(settings, browser);
+        let current = settings_shown_on_page(settings, browser, self.is_welcome_page);
         let mut changes = Map::new();
         for (key, value) in &current {
             if shown.get(key) != Some(value) {
@@ -280,7 +286,7 @@ impl SettingsPage {
                 }),
             ),
             "loadCurrentSettings" => {
-                let current = settings_shown_on_page(settings, browser);
+                let current = settings_shown_on_page(settings, browser, self.is_welcome_page);
                 self.send("loadSettings", current.clone().into());
                 self.shown = Some(current);
             }
@@ -386,6 +392,18 @@ impl SettingsPage {
                 self.set_bool(settings, data, |values, restore| {
                     values.restore_previous_session = restore;
                 });
+            }
+            "setMCPEnabled" => {
+                self.set_bool(settings, data, |values, enabled| values.mcp_enabled = enabled);
+            }
+            "setMCPAllowNavigate" => {
+                self.set_bool(settings, data, |values, enabled| values.mcp_allow_navigate = enabled);
+            }
+            "setMCPAllowInteract" => {
+                self.set_bool(settings, data, |values, enabled| values.mcp_allow_interact = enabled);
+            }
+            "setMCPAllowEvaluate" => {
+                self.set_bool(settings, data, |values, enabled| values.mcp_allow_evaluate = enabled);
             }
             "setLanguages" => {
                 self.did_change(settings.change(|values| values.languages = json::languages_from_json(data)));
@@ -756,10 +774,16 @@ fn config_variable_shown_on_page(variable: &ConfigVariable, values: &Values) -> 
     json
 }
 
-fn settings_shown_on_page(settings: &Settings, browser: &Browser) -> Map<String, Value> {
+fn settings_shown_on_page(settings: &Settings, browser: &Browser, is_welcome_page: bool) -> Map<String, Value> {
     let values = settings.values();
     let mut json = settings.to_json();
     json.shift_remove("lastOpenDirectory");
+    if is_welcome_page {
+        json.shift_remove("mcpEnabled");
+        json.shift_remove("mcpAllowNavigate");
+        json.shift_remove("mcpAllowInteract");
+        json.shift_remove("mcpAllowEvaluate");
+    }
     let mut insert = |key: &str, value: Value| drop(json.insert(key.to_owned(), value));
 
     insert("defaultNewTabPageURL", DEFAULT_NEW_TAB_PAGE_URL.into());

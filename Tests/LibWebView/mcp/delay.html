@@ -1,0 +1,4 @@
+<!doctype html>
+<title>Delayed change</title>
+<h1>Pending</h1>
+<button onclick="this.remove(); setTimeout(() => document.querySelector('h1').textContent = 'Finished', 1200)">Start</button>

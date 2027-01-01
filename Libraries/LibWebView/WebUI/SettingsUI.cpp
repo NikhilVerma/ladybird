@@ -147,9 +147,17 @@ void SettingsUI::perform_action(FFI::SettingsPageAction const& action)
     switch (action.tag) {
     case Tag::Nothing:
         break;
-    case Tag::SendMessage:
-        async_send_message(MUST(String::from_utf8(string_view(action.send_message.name))), MUST(JsonValue::from_string(string_view(action.send_message.data))));
+    case Tag::SendMessage: {
+        auto name = MUST(String::from_utf8(string_view(action.send_message.name)));
+        auto data = MUST(JsonValue::from_string(string_view(action.send_message.data)));
+        if (host() == "settings"sv && name == "loadSettings"sv) {
+            // FIXME: Use the installed path to the MCP bridge.
+            static constexpr auto mcp_command = "ladybird-mcp"sv;
+            data.as_object().set("mcp_command"sv, mcp_command);
+        }
+        async_send_message(move(name), move(data));
         break;
+    }
     case Tag::DidChangeSettings:
         Application::settings().did_change(action.did_change_settings._0);
         break;

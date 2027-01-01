@@ -279,6 +279,10 @@ pub struct Values {
     pub window: WindowSettings,
     pub new_tab_page_url: String,
     pub restore_previous_session: bool,
+    pub mcp_enabled: bool,
+    pub mcp_allow_navigate: bool,
+    pub mcp_allow_interact: bool,
+    pub mcp_allow_evaluate: bool,
     pub languages: Vec<String>,
     pub translation_prefers_higher_quality: bool,
     pub appearance: Appearance,
@@ -330,6 +334,10 @@ impl Values {
             window: WindowSettings::default(),
             new_tab_page_url: DEFAULT_NEW_TAB_PAGE_URL.to_owned(),
             restore_previous_session: false,
+            mcp_enabled: false,
+            mcp_allow_navigate: false,
+            mcp_allow_interact: false,
+            mcp_allow_evaluate: false,
             languages: default_languages(),
             translation_prefers_higher_quality: false,
             appearance: Appearance::default(),
@@ -483,6 +491,10 @@ pub struct SettingsChanges {
 
     pub new_tab_page_url: bool,
     pub restore_previous_session: bool,
+    pub mcp_enabled: bool,
+    pub mcp_allow_navigate: bool,
+    pub mcp_allow_interact: bool,
+    pub mcp_allow_evaluate: bool,
     pub languages: bool,
     pub appearance: bool,
     pub content: bool,
@@ -617,6 +629,20 @@ impl Settings {
         let result = json_file::write(path, contents.as_bytes());
         if let Err(error) = &result {
             warn(&format!("Unable to persist Ladybird settings: {error}"));
+
+            // A failed write must never grant new access. Revocations still take effect immediately.
+            let values = &mut self.values;
+            for (changed, granted) in [
+                (&mut changes.mcp_enabled, &mut values.mcp_enabled),
+                (&mut changes.mcp_allow_navigate, &mut values.mcp_allow_navigate),
+                (&mut changes.mcp_allow_interact, &mut values.mcp_allow_interact),
+                (&mut changes.mcp_allow_evaluate, &mut values.mcp_allow_evaluate),
+            ] {
+                if *changed && *granted {
+                    *granted = false;
+                    *changed = false;
+                }
+            }
         }
         changes.save_failed = result.is_err();
         changes.save_failure_changed =
@@ -765,6 +791,10 @@ impl SettingsChanges {
         Self {
             new_tab_page_url: changed("newTabPageURL"),
             restore_previous_session: changed("restorePreviousSession"),
+            mcp_enabled: changed("mcpEnabled"),
+            mcp_allow_navigate: changed("mcpAllowNavigate"),
+            mcp_allow_interact: changed("mcpAllowInteract"),
+            mcp_allow_evaluate: changed("mcpAllowEvaluate"),
             languages: changed("languages"),
             appearance: changed("appearance"),
             content: changed("content"),

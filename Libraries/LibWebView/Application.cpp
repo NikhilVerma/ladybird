@@ -89,6 +89,7 @@
 #include <LibWebView/ImageDecoderManager.h>
 #include <LibWebView/IndexedDBRegistry.h>
 #include <LibWebView/IndexedDBStore.h>
+#include <LibWebView/MCP/Server.h>
 #include <LibWebView/NoOpCaptureAuthorizer.h>
 #include <LibWebView/NoOpDefaultBrowser.h>
 #include <LibWebView/NoOpNotificationBackend.h>
@@ -675,6 +676,17 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
             return devtools_port.has_value();
         },
     });
+    args_parser.add_option(Core::ArgsParser::Option {
+        .argument_mode = Core::ArgsParser::OptionArgumentMode::Optional,
+        .help_string = "Enable the MCP server for AI agents, on a Unix socket",
+        .long_name = "mcp",
+        .value_name = "socket-path",
+        .accept_value = [&](StringView value) {
+            mcp_socket_path = ByteString { value };
+            return true;
+        },
+    });
+    args_parser.add_option(mcp_allowed_tiers, "What MCP clients may do: a list of read, navigate, interact, evaluate (default: read)", "mcp-allow", 0, "tier,...");
 
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
@@ -744,6 +756,8 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
                           : DNSSettings(DNSOverUDP(dns_server_address.release_value(), *dns_server_port, validate_dnssec_locally)) }
                 : OptionalNone()),
         .devtools_port = devtools_port,
+        .mcp_socket_path = mcp_socket_path,
+        .mcp_allowed_tiers = mcp_allowed_tiers,
         .enable_content_blocker = disable_content_blocker ? EnableContentBlocker::No : EnableContentBlocker::Yes,
         .disable_sandbox = disable_sandbox ? DisableSandbox::Yes : DisableSandbox::No,
         .disable_zygote = disable_zygote ? DisableZygote::Yes : DisableZygote::No,
@@ -3317,6 +3331,12 @@ ErrorOr<void> Application::launch_services()
         Core::deferred_invoke([this]() {
             if (auto result = launch_devtools_server(); result.is_error())
                 warnln("Unable to launch devtools server: {}", result.error());
+        });
+    }
+    if (m_browser_options.mcp_socket_path.has_value()) {
+        Core::deferred_invoke([this]() {
+            if (auto result = MCP::Server::launch(*m_browser_options.mcp_socket_path, m_browser_options.mcp_allowed_tiers); result.is_error())
+                warnln("Unable to launch the MCP server: {}", result.error());
         });
     }
 

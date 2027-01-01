@@ -1181,6 +1181,49 @@
                     </div>
                 </div>
 
+                <h3 class="card-title">AI agents</h3>
+                <div class="card">
+                    <div class="card-body">
+                        <div class="card-group inline-container control-row">
+                            <label for="mcp-enabled">
+                                Let AI agents control this browser (MCP)
+                                <p class="description">Connected agents can read pages and take screenshots.</p>
+                            </label>
+                            <input id="mcp-enabled" type="checkbox" switch />
+                        </div>
+                        <div id="mcp-options" class="hidden">
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-allow-navigate">
+                                    Open and navigate tabs
+                                    <p class="description">Agents can open links, visit websites, and close tabs they opened.</p>
+                                </label>
+                                <input id="mcp-allow-navigate" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-allow-interact">
+                                    Click, type, and fill forms
+                                    <p class="description">Agents can submit forms and make changes on your behalf.</p>
+                                </label>
+                                <input id="mcp-allow-interact" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container control-row">
+                                <label for="mcp-allow-evaluate">
+                                    Run JavaScript on pages
+                                    <p class="description">Scripts can read and change page data, including private information.</p>
+                                </label>
+                                <input id="mcp-allow-evaluate" type="checkbox" />
+                            </div>
+                            <div class="card-group inline-container">
+                                <label for="mcp-command">
+                                    Connect
+                                    <p class="description">Use this command in your agent’s MCP settings.</p>
+                                </label>
+                                <input id="mcp-command" type="text" readonly spellcheck="false" />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <h3 class="card-title">Browsing</h3>
                 <div class="card">
                     <div class="card-body">
@@ -1822,6 +1865,7 @@
         <script src="resource://ladybird/about-pages/settings/search.js" type="module"></script>
         <script src="resource://ladybird/about-pages/settings/services.js" type="module"></script>
         <script src="resource://ladybird/about-pages/settings/startup.js" type="module"></script>
+        <script src="resource://ladybird/about-pages/settings/agents.js" type="module"></script>
         <script src="resource://ladybird/about-pages/settings/tabs.js" type="module"></script>
 
         <script type="module">

@@ -202,6 +202,10 @@ public:
 
     virtual void new_tab_page_url_changed() { }
     virtual void restore_previous_session_changed() { }
+    virtual void mcp_enabled_changed() { }
+    virtual void mcp_allow_navigate_changed() { }
+    virtual void mcp_allow_interact_changed() { }
+    virtual void mcp_allow_evaluate_changed() { }
     virtual void languages_changed() { }
     virtual void appearance_changed() { }
     virtual void content_settings_changed() { }
@@ -272,6 +276,15 @@ public:
 
     // Read only at launch, so a change applies at the next launch.
     bool restore_previous_session() const { return m_restore_previous_session; }
+
+    bool mcp_enabled() const { return m_mcp_enabled; }
+    void set_mcp_enabled(bool);
+    bool mcp_allow_navigate() const { return m_mcp_allow_navigate; }
+    void set_mcp_allow_navigate(bool);
+    bool mcp_allow_interact() const { return m_mcp_allow_interact; }
+    void set_mcp_allow_interact(bool);
+    bool mcp_allow_evaluate() const { return m_mcp_allow_evaluate; }
+    void set_mcp_allow_evaluate(bool);
 
     Vector<String> const& languages() const { return m_languages; }
 
@@ -372,6 +385,10 @@ private:
     WindowSettings m_window_settings;
     URL::URL m_new_tab_page_url;
     bool m_restore_previous_session { false };
+    bool m_mcp_enabled { false };
+    bool m_mcp_allow_navigate { false };
+    bool m_mcp_allow_interact { false };
+    bool m_mcp_allow_evaluate { false };
     Vector<String> m_languages;
     bool m_translation_prefers_higher_quality { false };
     Appearance m_appearance;

@@ -1,0 +1,111 @@
+/*
+ * Copyright (c) 2027-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <AK/Function.h>
+#include <AK/JsonObject.h>
+#include <AK/Optional.h>
+#include <AK/Span.h>
+#include <AK/String.h>
+#include <AK/Time.h>
+#include <AK/Vector.h>
+#include <AK/Weakable.h>
+#include <LibWebView/Forward.h>
+#include <LibWebView/MCP/PageMirror.h>
+#include <LibWebView/MCP/Permissions.h>
+
+namespace WebView::MCP {
+
+class Server;
+
+// What a tool answers with. A failure is a result too: its text names the fix, and a protocol error is kept for
+// faults of the protocol.
+struct ToolResult {
+    struct Image {
+        String base64_data;
+        String mime_type;
+    };
+
+    Vector<String> texts;
+    Vector<Image> images;
+    bool is_error { false };
+
+    static ToolResult text(String);
+    static ToolResult error(String);
+
+    JsonObject to_json() const;
+};
+
+using ToolCompletion = Function<void(ToolResult)>;
+
+// What the server keeps for one client connection. A tool that answers later holds a weak pointer to it, since the
+// client can leave first.
+class Session : public Weakable<Session> {
+public:
+    explicit Session(Server& server)
+        : m_server(server)
+    {
+    }
+
+    Server& server() { return m_server; }
+
+    // The tab the client used last, which a call without `tab` means.
+    Optional<u64> last_tab;
+
+private:
+    Server& m_server;
+};
+
+struct Tool {
+    StringView name;
+    Permissions::Tier tier;
+    StringView description;
+    // The JSON Schema of the arguments, as JSON text.
+    StringView input_schema;
+    // Calls back exactly once, now or later.
+    void (*run)(Session&, JsonObject const& arguments, ToolCompletion);
+};
+
+// Every tool, whatever is allowed. The server lists and runs only the tools whose tier it allows.
+ReadonlySpan<Tool> all_tools();
+Tool const* find_tool(StringView name);
+
+// Each tier's tools are added to the table by one of these. A new tier of tools goes in a file of its own, with
+// one more of these, and one more call in all_tools().
+void append_read_tools(Vector<Tool>&);
+void append_navigate_tools(Vector<Tool>&);
+void append_interact_tools(Vector<Tool>&);
+void append_privileged_tools(Vector<Tool>&);
+
+// What tools share.
+
+String tab_id(ViewImplementation const&);
+// Whether an agent may know of the tab at all: A tab that shows an internal page (about:, settings, an extension's
+// page, a file) is neither listed, read, nor acted on, unless the agent opened the tab itself.
+bool is_tab_visible_to_agents(Server&, ViewImplementation const&);
+// The tab that a call means: the one its `tab` argument names, else the one the client used last, else the active one.
+// Answers the call with an error and returns nothing when there is no such tab, or the agent may not use it.
+Optional<ViewImplementation&> resolve_tab(Session&, JsonObject const& arguments, ToolCompletion&);
+// The node that a ref such as "e12" names in the tree the mirror holds. Answers the call with an error and returns
+// nothing when the ref is malformed or its node is gone.
+Optional<i64> resolve_ref(PageMirror const&, StringView ref, ToolCompletion&);
+
+// Fetches a fresh tree for the tab, then answers with its snapshot.
+// A scope given as a ref is resolved against that fresh tree.
+void read_page(Session&, ViewImplementation&, SnapshotOptions, ToolCompletion, Optional<String> note = {}, Optional<String> scope_ref = {});
+
+// Waits for a load that the caller is about to start in the view. Create it first, so that it sees the load start.
+enum class LoadOutcome : u8 {
+    Finished,
+    // Nothing started to load: the navigation stayed in the document, or there was nowhere to go.
+    NothingLoaded,
+    TimedOut,
+    TabClosed,
+};
+void wait_for_load(ViewImplementation&, AK::Duration timeout, Function<void(LoadOutcome)>);
+
+}

@@ -129,6 +129,10 @@ void Settings::take_values(FFI::SettingsValues const& values, FFI::SettingsChang
 {
     m_first_run_complete = values.first_run_complete;
     m_restore_previous_session = values.restore_previous_session;
+    m_mcp_enabled = values.mcp_enabled;
+    m_mcp_allow_navigate = values.mcp_allow_navigate;
+    m_mcp_allow_interact = values.mcp_allow_interact;
+    m_mcp_allow_evaluate = values.mcp_allow_evaluate;
     m_translation_prefers_higher_quality = values.translation_prefers_higher_quality;
     m_global_privacy_control = values.global_privacy_control ? GlobalPrivacyControl::Yes : GlobalPrivacyControl::No;
     m_crash_report_sending = values.never_send_crash_reports ? CrashReportSending::NeverSend : CrashReportSending::AskMe;
@@ -315,6 +319,26 @@ bool Settings::is_builtin_new_tab_page(URL::URL const& url) const
     if (url.serialize_path().is_one_of("blank"sv, "srcdoc"sv))
         return false;
     return url == m_new_tab_page_url;
+}
+
+void Settings::set_mcp_enabled(bool enabled)
+{
+    change({ .tag = Tag::McpEnabled, .mcp_enabled = { enabled } });
+}
+
+void Settings::set_mcp_allow_navigate(bool enabled)
+{
+    change({ .tag = Tag::McpAllowNavigate, .mcp_allow_navigate = { enabled } });
+}
+
+void Settings::set_mcp_allow_interact(bool enabled)
+{
+    change({ .tag = Tag::McpAllowInteract, .mcp_allow_interact = { enabled } });
+}
+
+void Settings::set_mcp_allow_evaluate(bool enabled)
+{
+    change({ .tag = Tag::McpAllowEvaluate, .mcp_allow_evaluate = { enabled } });
 }
 
 void Settings::set_translation_prefers_higher_quality(bool prefers_higher_quality)
@@ -542,6 +566,14 @@ void SettingsObserver::settings_changed(FFI::SettingsChanges const& changes)
         new_tab_page_url_changed();
     if (changes.restore_previous_session)
         restore_previous_session_changed();
+    if (changes.mcp_enabled)
+        mcp_enabled_changed();
+    if (changes.mcp_allow_navigate)
+        mcp_allow_navigate_changed();
+    if (changes.mcp_allow_interact)
+        mcp_allow_interact_changed();
+    if (changes.mcp_allow_evaluate)
+        mcp_allow_evaluate_changed();
     if (changes.languages)
         languages_changed();
     if (changes.appearance)

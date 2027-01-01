@@ -248,6 +248,7 @@ add_custom_command(
 add_custom_target(generate_build_information DEPENDS ${build_information_stamp})
 
 ladybird_lib(LibWebView webview EXPLICIT_SYMBOL_EXPORT)
+add_subdirectory(MCP)
 add_dependencies(LibWebView generate_build_information)
 if (LADYBIRD_ENABLE_UPDATE_CHECK)
     target_compile_definitions(LibWebView PUBLIC LADYBIRD_HAS_UPDATE_CHECK)
