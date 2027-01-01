@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 import argparse
+import fcntl
 import json
 import runpy
 import socket
@@ -162,6 +163,18 @@ def run_test(webdriver_binary):
             wait_until(lambda: text("#mcp-status"), "Off")
             assert not Path(socket_path).exists()
             print("PASS: The switch turns the server off again")
+
+            # Another browser holds the socket: the status says so, and it says "Listening" once that browser is gone.
+            with open(f"{socket_path}.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                click("#mcp-enabled")
+                wait_until(lambda: text("#mcp-status"), "Another Ladybird already listens on this socket")
+                assert not Path(socket_path).exists()
+            wait_until(lambda: text("#mcp-status"), "Listening")
+            assert Path(socket_path).is_socket(), socket_path
+            click("#mcp-enabled")
+            wait_until(lambda: text("#mcp-status"), "Off")
+            print("PASS: The status names another browser that holds the socket")
         finally:
             if session is not None:
                 helpers["request"](port, "DELETE", f"/session/{session}")

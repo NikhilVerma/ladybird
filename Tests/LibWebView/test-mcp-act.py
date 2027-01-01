@@ -57,6 +57,68 @@ def test(args, origin, pages):
         assert "secret-8127" not in submitted
         print("PASS: Form editing, keyboard input, selection, submission, and checkbox diff")
 
+        # A fill sets a date, a time, a number, a slider and a color from the value in the HTML format, fires the
+        # events that a user's change fires, and reads the field back.
+        form = client.text("page_read", region="page")
+
+        def script(code):
+            return client.text("evaluate", code=code).partition("\n")[2]
+
+        def field_value(name):
+            return script(f"document.querySelector('#more [name={name}]').value")
+
+        def events():
+            return script("window.fieldEvents.splice(0).join(',')")
+
+        events()
+        for label, name, value in [
+            ("Time", "time", "18:30"),
+            ("Date", "date", "2027-01-31"),
+            ("Month", "month", "2027-03"),
+            ("Week", "week", "2027-W05"),
+            ("Moment", "moment", "2027-01-31T18:30"),
+            ("Level", "level", "25"),
+            ("Color", "color", "#00ff88"),
+        ]:
+            result = client.text("act", steps=[{"type": "fill", "ref": ref(form, label), "text": value}], observe="none")
+            assert result.strip().endswith(": ok"), (label, result)
+            assert field_value(name) == value, (label, field_value(name))
+            # NB: The field that had the focus before can fire its own change as it loses the focus.
+            assert f"{name}:input,{name}:change" in events(), label
+        count = ref(form, "Count")
+        result = client.text("act", steps=[{"type": "fill", "ref": count, "text": "9"}, {"type": "press", "key": "Tab"}], observe="none")
+        assert ": ok" in result and field_value("count") == "9", result
+        fired = events()
+        assert "count:input" in fired and fired.endswith("count:change"), fired
+        # The answer shows the new value in the outline.
+        diff = client.text("act", steps=[{"type": "fill", "ref": ref(form, "Time"), "text": "19:45"}])
+        assert re.search(r'^\+.*textbox "Time".*type=time.*value="19:45"', diff, re.M), diff
+        events()
+        print("PASS: Fill sets date, time, number, range, and color fields and fires input and change")
+
+        # A value in another format changes nothing, and the step fails with the kind of the field and its format.
+        time_field = ref(form, "Time")
+        for step, words in [
+            ({"type": "fill", "ref": time_field, "text": "6:30 pm"}, ("type=time", 'holds "19:45"', "HH:MM", "18:30")),
+            ({"type": "type", "ref": time_field, "text": "18:30"}, ("type=time", "use fill", "HH:MM")),
+            ({"type": "fill", "ref": ref(form, "Date"), "text": "31/01/2027"}, ("type=date", "YYYY-MM-DD")),
+            ({"type": "fill", "ref": ref(form, "Color"), "text": "no color"}, ("type=color", "#rrggbb")),
+            ({"type": "fill", "ref": ref(form, "Level"), "text": "500"}, ("type=range", "holds \"50\"", "limits")),
+            ({"type": "fill", "ref": count, "text": "many"}, ("type=number", "a number")),
+        ]:
+            error = client.text("act", steps=[step, {"type": "press", "key": "Tab"}], expect_error=True)
+            assert all(word in error for word in words), (step, error)
+            assert "later step(s) did not run" in error, error
+        assert field_value("time") == "19:45" and field_value("date") == "2027-01-31" and field_value("color") == "#00ff88"
+        # A page that throws the text away fails the fill. A page that changes the text is reported as it is.
+        error = client.text("act", steps=[{"type": "fill", "ref": ref(form, "Stubborn"), "text": "abc"}], expect_error=True)
+        assert "still empty after the fill" in error, error
+        error = client.text("act", steps=[{"type": "fill", "ref": ref(form, "Story"), "text": "abc"}], expect_error=True)
+        assert "still empty after the fill" in error and "use type" in error, error
+        result = client.text("act", steps=[{"type": "fill", "ref": ref(form, "Shout"), "text": "abc"}], observe="none")
+        assert 'ok, and the page changed the text: the field now holds "ABC"' in result, result
+        print("PASS: A fill that did not take fails and says what the field holds")
+
         destination = origin + "/second.html?source=registration"
         result = click(ref(form, "Continue"))
         assert f"navigated -> {destination}" in result, result

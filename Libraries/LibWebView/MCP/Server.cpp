@@ -561,6 +561,7 @@ public:
             if (the_server())
                 warnln("MCP server stopped");
             the_server() = nullptr;
+            m_start_failure.clear();
             return;
         }
 
@@ -589,19 +590,39 @@ public:
         }
         auto path = socket_path();
         if (path.is_empty()) {
-            warnln("Unable to launch the MCP server: there is no directory for its socket");
+            did_fail_to_start("There is no directory for the MCP socket"_string);
             return;
         }
         auto server = Server::create(path, permissions);
         if (server.is_error()) {
-            warnln("Unable to launch the MCP server: {}", server.error());
+            did_fail_to_start(MUST(String::formatted("{}", server.error())));
             return;
         }
+        m_start_failure.clear();
         the_server() = server.release_value();
         warnln("MCP server listening on {}", the_server()->socket_path());
     }
 
+    // Why the server does not run although the settings or the flags ask for it. Empty when nothing is wrong.
+    Optional<String> const& start_failure() const { return m_start_failure; }
+
+    // Tries to start the server again after a failed start. Another browser that held the socket may have quit.
+    void retry_after_failure()
+    {
+        if (m_start_failure.has_value() && !the_server())
+            apply();
+    }
+
 private:
+    // NB: The follower applies the settings after every change and on every retry. It logs a failure once, when the
+    //     failure starts or its reason changes.
+    void did_fail_to_start(String reason)
+    {
+        if (m_start_failure != reason)
+            warnln("Unable to launch the MCP server: {}", reason);
+        m_start_failure = move(reason);
+    }
+
     virtual void mcp_enabled_changed() override { apply(); }
     virtual void mcp_allow_navigate_changed() override { apply(); }
     virtual void mcp_allow_interact_changed() override { apply(); }
@@ -610,6 +631,7 @@ private:
 
     Optional<ByteString> m_socket_path_from_flag;
     Optional<Permissions> m_permissions_from_flag;
+    Optional<String> m_start_failure;
 };
 
 }
@@ -673,8 +695,14 @@ String Server::bridge_command()
 
 JsonObject Server::status_for_settings_page()
 {
+    // The settings page asks for the status every few seconds while it shows the section, so a failed start heals
+    // here once its cause is gone.
+    if (the_follower())
+        the_follower()->retry_after_failure();
     JsonObject status;
     status.set("listening"sv, is_listening());
+    // Why the server is off although it should run, in words for the user. Empty when nothing is wrong.
+    status.set("problem"sv, the_follower() ? the_follower()->start_failure().value_or({}) : String {});
     // What the command line decides in place of the settings, which the page must say: its switches then do nothing.
     status.set("enabledByFlag"sv, the_follower() && the_follower()->is_enabled_by_flag());
     status.set("grantsFromFlag"sv, the_follower() && the_follower()->has_grants_from_flag());
@@ -723,7 +751,7 @@ ErrorOr<NonnullOwnPtr<Server>> Server::create(ByteString socket_path, Permission
     auto lock_fd = TRY(Core::System::open(lock_path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600));
     ArmedScopeGuard close_lock = [&] { ::close(lock_fd); };
     if (::flock(lock_fd, LOCK_EX | LOCK_NB) < 0)
-        return Error::from_string_literal("Another browser already listens on the MCP socket");
+        return Error::from_string_literal("Another Ladybird already listens on this socket");
 
     // With the lock held, a file at the path is what a browser that is gone left behind. Anything else is not the
     // server's to remove.

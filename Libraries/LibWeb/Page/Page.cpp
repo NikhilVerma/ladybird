@@ -251,6 +251,8 @@ bool Page::perform_accessibility_action(UniqueNodeID node_id, StringView action,
         return rust_accessibility_select_text(node, range->start, range->end);
     if (auto const* text = value.get_pointer<Utf16String>(); text && action.is_one_of("set_text"sv, "replace_selected_text"sv))
         return rust_accessibility_replace_text(node, text->raw_identity(), action == "set_text"sv);
+    if (auto const* text = value.get_pointer<Utf16String>(); text && action == "set_input_value"sv)
+        return rust_accessibility_set_input_value(node, text->raw_identity());
     return false;
 }
 

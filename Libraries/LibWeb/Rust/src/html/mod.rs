@@ -9,6 +9,7 @@
 pub(crate) mod accessibility_actions;
 pub(crate) mod accessibility_changes;
 pub(crate) mod accessibility_data;
+pub(crate) mod accessibility_input_values;
 pub(crate) mod accessibility_testing;
 pub(crate) mod accessibility_tree;
 pub(crate) mod accessible_name;

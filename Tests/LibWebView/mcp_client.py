@@ -121,11 +121,13 @@ def browser(args, url, allow=ALL, settings=None):
             stack.callback(devtools["stop"], bridge)
             client = Client(bridge.stdout, bridge.stdin)
             client.settings_path = settings_path
+            client.socket_path = path
             yield client
             assert bridge.poll() is None, "The bridge exited"
         else:
             client = Client(connection, connection)
             client.settings_path = settings_path
+            client.socket_path = path
             yield client
         assert process.poll() is None, "The browser exited"
 
@@ -138,6 +140,7 @@ class Client:
         self.sequence = 0
         self.modern = False
         self.settings_path = None
+        self.socket_path = None
 
     def send(self, data):
         if isinstance(self.writer, socket.socket):

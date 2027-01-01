@@ -54,6 +54,7 @@ static void copy_details(WebView::AccessibilityNodeDetails& details, RustFFI::Ac
     details.language = to_string(fields.language);
     details.live = to_string(fields.live);
     details.keybinding = to_string(fields.keybinding);
+    details.input_kind = to_string(fields.input_kind);
     details.table_summary = to_string(fields.table_summary);
     details.column_span = fields.column_span;
     details.row_span = fields.row_span;

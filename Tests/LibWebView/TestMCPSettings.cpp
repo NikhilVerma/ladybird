@@ -11,10 +11,13 @@
 #include <AK/JsonValue.h>
 #include <LibCore/Environment.h>
 #include <LibCore/Socket.h>
+#include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
+#include <LibWebView/MCP/Server.h>
 #include <LibWebView/MCP/SocketPath.h>
 #include <LibWebView/Settings.h>
+#include <sys/file.h>
 
 namespace {
 
@@ -173,6 +176,28 @@ TEST_CASE(mcp_server_follows_the_settings_while_the_browser_runs)
     let_the_browser_run(AK::Duration::from_milliseconds(500));
     EXPECT(!settings.mcp_enabled());
     EXPECT(!FileSystem::exists(socket_path));
+
+    // Another browser holds the socket: the server cannot start, and the status for the settings page says why.
+    auto socket_directory = TRY_OR_FAIL(WebView::MCP::default_socket_directory());
+    if (!FileSystem::exists(socket_directory))
+        TRY_OR_FAIL(Core::System::mkdir(socket_directory, 0700));
+    auto lock_fd = TRY_OR_FAIL(Core::System::open(ByteString::formatted("{}.lock", socket_path), O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+    EXPECT_EQ(::flock(lock_fd, LOCK_EX | LOCK_NB), 0);
+    settings.set_mcp_enabled(true);
+    let_the_browser_run(AK::Duration::from_milliseconds(300));
+    EXPECT(!FileSystem::exists(socket_path));
+    auto status = WebView::MCP::Server::status_for_settings_page();
+    EXPECT(!status.get_bool("listening"sv).value_or(true));
+    EXPECT_EQ(status.get_string("problem"sv).value_or({}), "Another Ladybird already listens on this socket"sv);
+    // The other browser quits. The next look at the status starts the server.
+    EXPECT_EQ(::close(lock_fd), 0);
+    status = WebView::MCP::Server::status_for_settings_page();
+    EXPECT(status.get_bool("listening"sv).value_or(false));
+    EXPECT(status.get_string("problem"sv).value_or("?"_string).is_empty());
+    EXPECT(FileSystem::exists(socket_path));
+    settings.set_mcp_enabled(false);
+    EXPECT(Test::spin_until([&] { return !FileSystem::exists(socket_path); }));
+    EXPECT(WebView::MCP::Server::status_for_settings_page().get_string("problem"sv).value_or("?"_string).is_empty());
 
     // On: the socket appears, and a client may read and nothing else.
     settings.set_mcp_enabled(true);

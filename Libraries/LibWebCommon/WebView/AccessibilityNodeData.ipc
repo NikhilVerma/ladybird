@@ -47,6 +47,7 @@ struct WebView::AccessibilityNodeDetails {
     String language;
     String live;
     String keybinding;
+    String input_kind;
     i32 column_span;
     i32 row_span;
     i32 cell_column_index;

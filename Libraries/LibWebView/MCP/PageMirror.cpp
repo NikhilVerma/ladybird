@@ -160,6 +160,38 @@ static bool is_block(AccessibilityNodeData const& node)
     return !node.display.is_empty() && !node.display.starts_with("inline"sv) && node.display != "contents"sv;
 }
 
+String PageMirror::input_kind_of(AccessibilityNodeData const& node)
+{
+    static constexpr size_t longest_value_in_bytes = 40;
+    StringBuilder builder;
+    for (auto word : node.details->input_kind.bytes_as_string_view().split_view(' ')) {
+        auto separator = word.find('=');
+        if (!separator.has_value())
+            continue;
+        auto name = word.substring_view(0, *separator);
+        auto value = word.substring_view(*separator + 1);
+        if (!name.is_one_of("type"sv, "min"sv, "max"sv, "step"sv) || value.is_empty() || value.length() > longest_value_in_bytes)
+            continue;
+        auto is_plain = true;
+        for (auto character : value)
+            is_plain &= is_ascii_alphanumeric(character) || character == ':' || character == '.' || character == '-' || character == '+' || character == '#';
+        if (!is_plain)
+            continue;
+        builder.appendff("{}{}", builder.is_empty() ? ""sv : " "sv, word);
+    }
+    return builder.to_string_without_validation();
+}
+
+String PageMirror::input_type_of(AccessibilityNodeData const& node)
+{
+    auto kind = input_kind_of(node);
+    for (auto word : kind.bytes_as_string_view().split_view(' ')) {
+        if (word.starts_with("type="sv))
+            return MUST(String::from_utf8(word.substring_view(5)));
+    }
+    return {};
+}
+
 String SnapshotLine::indented() const
 {
     StringBuilder builder;
@@ -312,6 +344,10 @@ public:
             if (auto nearby = nearby_text(node); !nearby.is_empty())
                 builder.appendff(" near={}", quoted(nearby));
         }
+
+        // The kind of a field tells an agent which format fill takes, and the limits tell which values the page accepts.
+        if (auto kind = PageMirror::input_kind_of(node); !kind.is_empty())
+            builder.appendff(" {}", kind);
 
         auto const& details = *node.details;
         if (node.is_password) {
@@ -1133,6 +1169,270 @@ ErrorOr<Vector<SnapshotLine>, SnapshotError> PageMirror::snapshot_lines(Snapshot
     return lines;
 }
 
+namespace {
+
+// Where the viewport is on the page, in CSS pixels.
+struct PageGeometry {
+    Gfx::IntRect viewport;
+    // How far the user has scrolled the page.
+    Gfx::IntPoint scroll_offset;
+    // How far down the boxes of the page reach, from the top of the page.
+    int content_height { 0 };
+};
+
+// NB: The root's box is the box of the html element. A page can make that box as small as the viewport while its
+//     content goes on below it. The boxes of all nodes together say how far the page reaches, which is what the
+//     document's scroll height says in the page.
+Optional<PageGeometry> geometry_of(AccessibilityTreeManager const& tree, Optional<Gfx::IntRect> viewport)
+{
+    auto const* root = tree.root();
+    if (!root || !viewport.has_value() || viewport->is_empty())
+        return {};
+    PageGeometry geometry;
+    geometry.viewport = *viewport;
+    geometry.scroll_offset = { max(0, -root->bounds.x()), max(0, -root->bounds.y()) };
+
+    struct Pending {
+        i64 id { 0 };
+        Gfx::IntPoint origin;
+    };
+    Vector<Pending> pending;
+    pending.append({ root->id, {} });
+    size_t visited = 0;
+    while (!pending.is_empty() && ++visited <= most_nodes_visited_per_snapshot) {
+        auto current = pending.take_last();
+        auto const* node = tree.node(current.id);
+        if (!node)
+            continue;
+        if (!node->bounds.is_empty()) {
+            auto on_page = node->bounds.translated(current.origin).translated(geometry.scroll_offset);
+            // NB: A page parks menus and helper texts at negative positions, where no scroll reaches them.
+            if (on_page.right() > 0 && on_page.bottom() > 0)
+                geometry.content_height = max(geometry.content_height, on_page.bottom());
+        }
+        auto origin_of_children = current.origin.translated(node->bounds.location());
+        for (auto child_id : node->child_ids)
+            pending.append({ child_id, origin_of_children });
+    }
+    return geometry;
+}
+
+// Where a node that a viewport snapshot leaves out is, as seen from the viewport.
+enum class Place : u8 {
+    // The node is in the viewport. A line budget left its line out.
+    InViewport,
+    Above,
+    Below,
+    Beside,
+    // The node has no box, or its box is at a negative position of the page. No scroll shows it.
+    Hidden,
+};
+
+Place place_of(AccessibilityTreeManager const& tree, AccessibilityNodeData const& node, PageGeometry const& geometry)
+{
+    auto bounds = tree.bounds_in_viewport(node);
+    if (bounds.is_empty())
+        return Place::Hidden;
+    auto on_page = bounds.translated(geometry.scroll_offset);
+    if (on_page.right() <= 0 || on_page.bottom() <= 0)
+        return Place::Hidden;
+    auto const& viewport = geometry.viewport;
+    if (bounds.top() >= viewport.bottom())
+        return Place::Below;
+    if (bounds.bottom() <= viewport.top())
+        return Place::Above;
+    if (bounds.left() >= viewport.right() || bounds.right() <= viewport.left())
+        return Place::Beside;
+    // A box that crosses the viewport belongs to a container. Its line is left out because all its lines are.
+    if (bounds.bottom() > viewport.bottom())
+        return Place::Below;
+    if (bounds.top() < viewport.top())
+        return Place::Above;
+    return Place::InViewport;
+}
+
+// The lines that a viewport snapshot leaves out, counted by kind.
+struct LinesLeftOut {
+    size_t lines { 0 };
+    size_t headings { 0 };
+    size_t links { 0 };
+    size_t controls { 0 };
+
+    void count(SnapshotLine const& line)
+    {
+        ++lines;
+        if (line.text.starts_with_bytes("link"sv))
+            ++links;
+        else if (line.text.starts_with_bytes("heading"sv))
+            ++headings;
+        else if (line.text.contains(" [e"sv))
+            ++controls;
+    }
+
+    // The kinds in parentheses with a space in front, or nothing when the lines are of no counted kind.
+    String kinds() const
+    {
+        StringBuilder builder;
+        auto add = [&](size_t count, StringView one, StringView many) {
+            if (count > 0)
+                builder.appendff("{}{} {}", builder.is_empty() ? " ("sv : ", "sv, count, count == 1 ? one : many);
+        };
+        add(headings, "heading"sv, "headings"sv);
+        add(links, "link"sv, "links"sv);
+        add(controls, "other control"sv, "other controls"sv);
+        if (!builder.is_empty())
+            builder.append(')');
+        return builder.to_string_without_validation();
+    }
+};
+
+// A viewport snapshot leaves lines out. The note counts the lines that a scroll would show and says where they are.
+// It counts the lines in parts that the page hides apart from them.
+Optional<String> note_on_lines_left_out(AccessibilityTreeManager const& tree, Optional<Gfx::IntRect> viewport, Vector<SnapshotLine> const& lines, Vector<SnapshotLine> const& whole_page_lines)
+{
+    if (whole_page_lines.size() <= lines.size())
+        return {};
+    auto geometry = geometry_of(tree, move(viewport));
+    if (!geometry.has_value())
+        return MUST(String::formatted("--- {} more lines outside the viewport: page_read region=\"page\" ---", whole_page_lines.size() - lines.size()));
+
+    HashTable<i64> shown;
+    for (auto const& line : lines)
+        shown.set(line.node_id);
+    size_t above = 0;
+    size_t below = 0;
+    size_t beside = 0;
+    LinesLeftOut reachable;
+    LinesLeftOut hidden;
+    for (auto const& line : whole_page_lines) {
+        auto const* node = shown.contains(line.node_id) ? nullptr : tree.node(line.node_id);
+        if (!node)
+            continue;
+        switch (place_of(tree, *node, *geometry)) {
+        case Place::InViewport:
+            continue;
+        case Place::Hidden:
+            hidden.count(line);
+            continue;
+        case Place::Above:
+            ++above;
+            break;
+        case Place::Below:
+            ++below;
+            break;
+        case Place::Beside:
+            ++beside;
+            break;
+        }
+        reachable.count(line);
+    }
+    if (reachable.lines == 0 && hidden.lines == 0)
+        return {};
+
+    StringBuilder note;
+    note.append("--- "sv);
+    auto const& shown_rect = geometry->viewport;
+    auto scroll_y = geometry->scroll_offset.y();
+    if (scroll_y == 0 && geometry->content_height <= shown_rect.height())
+        note.appendff("the viewport, {} by {} px, shows the whole page, which is {} px high", shown_rect.width(), shown_rect.height(), geometry->content_height);
+    else
+        note.appendff("the viewport shows {} by {} px, from {} px down a page {} px high", shown_rect.width(), shown_rect.height(), scroll_y, max(geometry->content_height, scroll_y + shown_rect.height()));
+
+    if (reachable.lines > 0) {
+        StringBuilder places;
+        auto add = [&](size_t count, StringView place) {
+            if (count > 0)
+                places.appendff("{}{} {}", places.is_empty() ? ""sv : ", "sv, count, place);
+        };
+        add(above, "above"sv);
+        add(below, "below"sv);
+        add(beside, "beside"sv);
+        note.appendff("; {} more {} outside the viewport, {}{}", reachable.lines, reachable.lines == 1 ? "line"sv : "lines"sv, places.string_view(), reachable.kinds());
+    }
+    if (hidden.lines > 0)
+        note.appendff("; {} more {} in parts that the page hides or keeps off the page, which no scroll shows{}", hidden.lines, hidden.lines == 1 ? "line"sv : "lines"sv, hidden.kinds());
+    note.append(": page_read region=\"page\""sv);
+    note.append(" ---"sv);
+    return note.to_string_without_validation();
+}
+
+// A navigation landmark folds into one line once it has this many lines under it.
+constexpr size_t fewest_lines_of_a_folded_navigation = 4;
+
+// An agent that arrives on a page wants its content before its menus. This function moves the lines of the main
+// landmark to the front. It folds each navigation landmark outside the main landmark into one line, which says how
+// much the landmark holds and which scope prints it. The function returns a note for the agent when it changed the
+// lines.
+Optional<String> lead_with_main(PageMirror const& mirror, Vector<SnapshotLine>& lines)
+{
+    auto const& tree = mirror.tree();
+    auto has_role = [&](SnapshotLine const& line, StringView role) {
+        auto const* node = tree.node(line.node_id);
+        return node && node->role == role;
+    };
+    auto end_of_subtree = [&](size_t index) {
+        auto end = index + 1;
+        while (end < lines.size() && lines[end].depth > lines[index].depth)
+            ++end;
+        return end;
+    };
+
+    Optional<size_t> main_start;
+    for (size_t index = 0; index < lines.size(); ++index) {
+        if (has_role(lines[index], "main"sv) && end_of_subtree(index) > index + 1) {
+            main_start = index;
+            break;
+        }
+    }
+    if (!main_start.has_value())
+        return {};
+    auto main_end = end_of_subtree(*main_start);
+    auto main_depth = lines[*main_start].depth;
+
+    Vector<SnapshotLine> main_lines;
+    Vector<SnapshotLine> other_lines;
+    size_t folded = 0;
+    for (size_t index = 0; index < lines.size();) {
+        if (index == *main_start) {
+            for (; index < main_end; ++index) {
+                auto line = move(lines[index]);
+                line.depth -= main_depth;
+                main_lines.append(move(line));
+            }
+            continue;
+        }
+        auto end = end_of_subtree(index);
+        auto holds_main = index < *main_start && end > *main_start;
+        if (has_role(lines[index], "navigation"sv) && !holds_main && end - index - 1 >= fewest_lines_of_a_folded_navigation) {
+            LinesLeftOut held;
+            for (auto inner = index + 1; inner < end; ++inner)
+                held.count(lines[inner]);
+            auto line = move(lines[index]);
+            auto kinds = held.kinds();
+            if (kinds.is_empty())
+                kinds = MUST(String::formatted(" ({} lines)", held.lines));
+            line.text = MUST(String::formatted("{}{}: page_read scope=\"{}\" to expand", line.text, kinds, mirror.ref_for(line.node_id)));
+            other_lines.append(move(line));
+            ++folded;
+            index = end;
+            continue;
+        }
+        other_lines.append(move(lines[index]));
+        ++index;
+    }
+    auto main_was_first = *main_start == 0;
+    lines = move(main_lines);
+    lines.extend(move(other_lines));
+    // NB: A page whose main landmark is its first line, with no menu to fold, reads as it did.
+    if (folded == 0 && main_was_first)
+        return {};
+    if (folded == 0)
+        return "--- the main content comes first, then the rest of the page ---"_string;
+    return "--- the main content comes first, then the rest of the page, with each navigation menu folded into one line ---"_string;
+}
+
+}
+
 ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& options) const
 {
     auto was_cut = false;
@@ -1145,48 +1445,9 @@ ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& 
         auto whole_page_options = options;
         whole_page_options.region = SnapshotOptions::Region::Page;
         auto whole_page_lines = TRY(snapshot_lines(whole_page_options));
-        if (whole_page_lines.size() > lines.size()) {
-            // What is left out, so that an agent can tell a page that goes on from one with a few stray links.
-            HashTable<i64> shown;
-            for (auto const& line : lines)
-                shown.set(line.node_id);
-            size_t links = 0;
-            size_t controls = 0;
-            size_t headings = 0;
-            for (auto const& line : whole_page_lines) {
-                if (shown.contains(line.node_id))
-                    continue;
-                if (line.text.starts_with_bytes("link"sv))
-                    ++links;
-                else if (line.text.starts_with_bytes("heading"sv))
-                    ++headings;
-                else if (line.text.contains(" [e"sv))
-                    ++controls;
-            }
-            StringBuilder kinds;
-            auto add_kind = [&](size_t count, StringView one, StringView many) {
-                if (count == 0)
-                    return;
-                kinds.appendff("{}{} {}", kinds.is_empty() ? ""sv : ", "sv, count, count == 1 ? one : many);
-            };
-            add_kind(headings, "heading"sv, "headings"sv);
-            add_kind(links, "link"sv, "links"sv);
-            add_kind(controls, "other control"sv, "other controls"sv);
-            auto more = whole_page_lines.size() - lines.size();
-            // NB: The note says what the viewport is, so that what the lines below are of is plain: everything a
-            //     part of which is in that rectangle of the page.
-            StringBuilder where;
-            if (auto view = ViewImplementation::find_view_by_id(m_view_id); view.has_value() && m_tree->root()) {
-                auto viewport = viewport_of(*view);
-                auto page = m_tree->bounds_in_viewport(*m_tree->root());
-                if (viewport.has_value() && !page.is_empty())
-                    where.appendff("the viewport shows {} by {} px, from {} px down a page {} px high; ", viewport->width(), viewport->height(), max(0, -page.y()), page.height());
-            }
-            if (kinds.is_empty())
-                notes.append(MUST(String::formatted("--- {}{} more lines outside the viewport: page_read region=\"page\" ---", where.string_view(), more)));
-            else
-                notes.append(MUST(String::formatted("--- {}{} more lines outside the viewport ({}): page_read region=\"page\" ---", where.string_view(), more, kinds.string_view())));
-        }
+        auto view = ViewImplementation::find_view_by_id(m_view_id);
+        if (auto note = note_on_lines_left_out(*m_tree, view.has_value() ? viewport_of(*view) : Optional<Gfx::IntRect> {}, lines, whole_page_lines); note.has_value())
+            notes.append(note.release_value());
     }
 
     // The mirror includes page text when a page has too few controls for a useful outline. Plain text and JSON pages
@@ -1198,6 +1459,12 @@ ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& 
             notes.append("--- the page has next to nothing to act on, so its text follows, as page_read mode=\"text\" gives it ---"_string);
             lines.extend(text_lines.release_value());
         }
+    }
+
+    // NB: The notes above count lines by their nodes, so the lines change their order only now.
+    if (options.leads_with_main && options.mode == SnapshotOptions::Mode::Interactive && !options.scope.has_value()) {
+        if (auto note = lead_with_main(*this, lines); note.has_value())
+            notes.append(note.release_value());
     }
 
     StringBuilder body;

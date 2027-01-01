@@ -24,6 +24,7 @@
 #include <LibWebCommon/WebView/Debugger.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/MCP/FieldValues.h>
 #include <LibWebView/MCP/Server.h>
 #include <LibWebView/MCP/Tools.h>
 #include <LibWebView/ViewImplementation.h>
@@ -1210,14 +1211,32 @@ private:
             if (!node)
                 return;
             auto ref = mirror()->ref_for(node->id);
+            auto input_type = PageMirror::input_type_of(*node);
+            // NB: A date, a time, a number, a slider and a color take their whole value through the input's own
+            //     commit steps. Every other field takes text.
+            auto sets_whole_value = takes_a_whole_value(input_type.bytes_as_string_view());
             if (node->is_disabled)
                 return step_failed(MUST(String::formatted("{} is disabled", ref)));
-            if (!node->is_editable || node->is_read_only)
+            if (node->is_read_only)
+                return step_failed(MUST(String::formatted("{} is read-only", ref)));
+            if (!node->is_editable && !sets_whole_value)
                 return step_failed(MUST(String::formatted("{} is not a field that takes text: it is a {}", ref, node->role)));
+            auto text = *step.get_string("text"sv);
+            auto text_before = text_held_by(mirror()->tree(), *node);
             view->perform_accessibility_action(node->id, "scroll_into_view"_string);
             view->perform_accessibility_action(node->id, "focus"_string);
-            view->perform_accessibility_action(node->id, "set_text"_string, Utf16String::from_utf8(*step.get_string("text"sv)));
-            return after_input_then([this] { step_done(); });
+            view->perform_accessibility_action(node->id, sets_whole_value ? "set_input_value"_string : "set_text"_string, Utf16String::from_utf8(text));
+            // Every fill ends by reading the field back, so that a value the page did not take fails the step.
+            return after_input_then([this, text = move(text), text_before = move(text_before)] {
+                auto const* node = target_node();
+                if (!node)
+                    return;
+                auto ref = mirror()->ref_for(node->id);
+                auto outcome = check_fill(mirror()->tree(), *node, ref.bytes_as_string_view(), text.bytes_as_string_view(), text_before.bytes_as_string_view());
+                if (!outcome.took)
+                    return step_failed(move(outcome.detail));
+                step_done(outcome.detail.bytes_as_string_view());
+            });
         }
 
         if (type == "type"sv || type == "press"sv) {
@@ -1232,10 +1251,25 @@ private:
                 }
                 send_text();
             };
-            if (!step.has("ref"sv))
+            // NB: The keys of a date or a time edit one part of the value, in the order of the user's locale, and a
+            //     slider and a color take no text. So type refuses such a field and names the step that sets it.
+            auto refuses_typing_into = [this, type](AccessibilityNodeData const& field) {
+                auto input_type = PageMirror::input_type_of(field);
+                if (type != "type"sv || !is_edited_in_parts(input_type.bytes_as_string_view()))
+                    return false;
+                step_failed(MUST(String::formatted("{} is {}, which takes no typed text: use fill on it and pass {}", mirror()->ref_for(field.id), PageMirror::input_kind_of(field), value_format_of(input_type.bytes_as_string_view()))));
+                return true;
+            };
+            if (!step.has("ref"sv)) {
+                auto const* focused = mirror()->has_tree() ? mirror()->tree().focused_node_from_content() : nullptr;
+                if (focused && refuses_typing_into(*focused))
+                    return;
                 return send();
+            }
             auto const* node = target_node();
             if (!node)
+                return;
+            if (refuses_typing_into(*node))
                 return;
             if (type == "type"sv)
                 view->perform_accessibility_action(node->id, "scroll_into_view"_string);
@@ -1541,7 +1575,9 @@ private:
                 return builder.to_string_without_validation();
             }
         }
-        auto snapshot = mirror.snapshot_text({});
+        SnapshotOptions options;
+        options.leads_with_main = true;
+        auto snapshot = mirror.snapshot_text(options);
         if (snapshot.is_error())
             return snapshot.release_error().message;
         if (m_observe == Observe::Diff)
@@ -2177,7 +2213,7 @@ void append_interact_tools(Vector<Tool>& tools)
         .description = "Act on a page with the mouse and the keyboard, as a user does. Runs the steps in order and stops at the first that fails, or that sends the tab to another page: the steps after it are not run. Then waits for the page to settle and answers with each step's result, the lines of page_read that changed (or the whole page when most of it changed), and what happened: `navigated -> URL`, `dialog open [d3]: ...`, `new tab t7`. Refs come from page_read or page_find; after the page changes, read the refs of new elements from the answer. Keys go to the page only: shortcuts of the browser do nothing, and the clipboard is out of reach."sv,
         .input_schema = R"~~~({"type":"object","properties":{
 "steps":{"type":"array","minItems":1,"items":{"type":"object","properties":{
-"type":{"type":"string","enum":["click","dblclick","hover","fill","type","press","select","check","uncheck","scroll","highlight"],"description":"click, dblclick, hover: the mouse on ref. fill: replace the text of the field ref with text. type: type text key by key into the focused element (or into ref). press: one key. select: choose the option value of the select ref. check, uncheck: set the checkbox or radio ref. scroll: bring ref into view, or scroll by x and y pixels. highlight: show ref to the user."},
+"type":{"type":"string","enum":["click","dblclick","hover","fill","type","press","select","check","uncheck","scroll","highlight"],"description":"click, dblclick, hover: the mouse on ref. fill: set the field ref to text, then read the field back and fail when the page did not take it. A plain field takes any text. A field that page_read marks with type= takes its value in the HTML format: type=time 18:30, type=date 2027-01-31, type=datetime-local 2027-01-31T18:30, type=month 2027-01, type=week 2027-W05, type=number and type=range a number such as 42, type=color #ff8800. type: type text key by key into the focused element (or into ref); it does not work on date, time, range and color fields, which fill sets. press: one key. select: choose the option value of the select ref. check, uncheck: set the checkbox or radio ref. scroll: bring ref into view, or scroll by x and y pixels. highlight: show ref to the user."},
 "ref":{"type":"string","description":"A ref such as e12."},
 "text":{"type":"string","description":"The text for fill and type. fill with \"\" clears the field. One call types 10000 characters at most."},
 "key":{"type":"string","description":"The key for press: Enter, Tab, Escape, Backspace, Delete, ArrowDown, Home, End, PageDown, F5, or one character. Modifiers go in front: Control+a, Shift+Tab. Not the keys that copy, cut or paste."},

@@ -97,7 +97,8 @@ const loadSettings = settings => {
 
 const loadStatus = status => {
     const forced = status.enabledByFlag === true;
-    mcpStatus.textContent = status.listening ? "Listening" : "Off";
+    // NB: A server that should run and cannot says why, such as another browser that holds the socket.
+    mcpStatus.textContent = status.listening ? "Listening" : status.problem || "Off";
     if (forced) {
         mcpFlagNote.textContent =
             "Forced on by command-line flags; this switch has no effect until you restart without --mcp." +

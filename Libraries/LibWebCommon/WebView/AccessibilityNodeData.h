@@ -99,6 +99,10 @@ struct WEBCOMMON_API AccessibilityNodeDetails {
     // Keyboard shortcut (accesskey attribute) for AtkAction::get_keybinding. Empty if none.
     String keybinding;
 
+    // For an input element whose role leaves its kind open: the keyword of its type, then the limits it has, as in
+    // "type=time min=11:00 max=21:00 step=900". Empty otherwise.
+    String input_kind;
+
     i32 column_span { 1 };
     i32 row_span { 1 };
 

@@ -57,7 +57,9 @@ use crate::html::navigable_container::{content_navigable, node_navigable};
 use crate::html::presentational_hints::attribute;
 use crate::html::radio_button_group::{is_checked, is_indeterminate};
 use crate::html::text_control::{relevant_value, relevant_value_length, text_control_core, text_node};
-use crate::html::{gauges, html_text_area_element, hyperlink, input, input_shadow_tree, option, table};
+use crate::html::{
+    accessibility_input_values, gauges, html_text_area_element, hyperlink, input, input_shadow_tree, option, table,
+};
 use crate::layout::node_data::NodeSlotId;
 use crate::layout::query::inline_cursor::{CaretPosition, InlineCursor};
 use crate::layout::script_entries::{
@@ -1882,6 +1884,9 @@ impl Build<'_, '_> {
         //     (HTMLTextFieldAccessible::Value()) exposes no value for a password field at all.
         let is_input = element.class_id() == NodeClassId::HTMLInputElement;
         let input_type = is_input.then(|| type_state(element));
+        if is_input && let Some(kind) = accessibility_input_values::describe(self.main_thread, element) {
+            fields.details().input_kind = kind;
+        }
         match input_type {
             Some(
                 INPUT_TYPE_STATE_TEXT

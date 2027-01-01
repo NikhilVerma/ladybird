@@ -1,0 +1,24 @@
+<!doctype html>
+<title>Parked</title>
+<style>
+    html.full, html.full body { height: 100%; margin: 0; }
+    .parked { position: absolute; left: -400px; top: 0; width: 300px; }
+    .tall { height: 3000px; }
+</style>
+<h1>Parked</h1>
+<a href="/second.html">Shown link</a>
+<div class="parked">
+    <a href="/second.html?one">Parked one</a>
+    <a href="/second.html?two">Parked two</a>
+    <a href="/second.html?three">Parked three</a>
+</div>
+<div class="tall" hidden></div>
+<a id="below" href="/second.html?below" hidden>Link below</a>
+<script>
+    // With "?tall", the page goes on far below the viewport, while the html element stays as high as the viewport.
+    if (location.search === "?tall") {
+        document.documentElement.className = "full";
+        document.querySelector(".tall").hidden = false;
+        document.querySelector("#below").hidden = false;
+    }
+</script>

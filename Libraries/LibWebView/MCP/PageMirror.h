@@ -45,6 +45,9 @@ struct SnapshotOptions {
     size_t max_chars { 20000 };
     // Whether links print a short form of their target.
     bool urls { false };
+    // Whether the lines of the main landmark come first and each navigation landmark outside it folds into one line.
+    // The answers of navigate and act set it, since an agent that arrives on a page wants its content before its menus.
+    bool leads_with_main { false };
 };
 
 // Why there is no snapshot, in words for the agent that name the fix.
@@ -126,6 +129,15 @@ public:
     Optional<i64> node_id_for_ref(StringView) const;
     static constexpr i64 id_of_no_node = -1;
     static String stale_ref_message(StringView ref);
+
+    // The kind and the limits of an input element, as a snapshot line prints them: "type=time min=11:00 max=21:00
+    // step=900". Empty for a node that has none.
+    // NB: WebContent sends the words. The mirror prints only words of this form, so a page cannot forge a ref or a
+    //     state with them.
+    static String input_kind_of(AccessibilityNodeData const&);
+    // The type keyword of an input element, such as "time". Empty for a plain text field and for a node that is no
+    // input.
+    static String input_type_of(AccessibilityNodeData const&);
 
 private:
     explicit PageMirror(ViewImplementation&);

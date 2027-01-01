@@ -529,7 +529,9 @@ static void navigate_and_read(Session& session, ViewImplementation& view, Functi
             on_complete(ToolResult::text(notes.to_string_without_validation()));
             return;
         }
-        read_page(*weak_session, *view, {}, move(on_complete), notes.is_empty() ? Optional<String> {} : Optional<String> { notes.to_string_without_validation() }, {}, true);
+        SnapshotOptions options;
+        options.leads_with_main = true;
+        read_page(*weak_session, *view, move(options), move(on_complete), notes.is_empty() ? Optional<String> {} : Optional<String> { notes.to_string_without_validation() }, {}, true);
     });
     start_navigation(view);
 }

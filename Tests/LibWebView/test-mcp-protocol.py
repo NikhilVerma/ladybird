@@ -4,10 +4,17 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause
 
+import subprocess
+import tempfile
+import time
+
+from pathlib import Path
+
 from mcp_client import ALL
 from mcp_client import LEGACY
 from mcp_client import MODERN
 from mcp_client import browser
+from mcp_client import devtools
 from mcp_client import ref
 from mcp_client import run_suite
 
@@ -75,6 +82,32 @@ def test(args, origin, pages):
                         reason
                     )
         print(f"PASS: Discovery, protocol errors, and tool permissions for {allow}")
+
+    # One browser listens on a socket. A second browser that is given the same socket logs one line that says so,
+    # and leaves the socket of the first browser alone.
+    with browser(args, url, "read") as client:
+        client.initialize()
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            (Path(directory) / "profile").mkdir()
+            log = Path(directory) / "stderr"
+            command = [args.ladybird_binary, "--headless=manual", f"--profile-path={directory}/profile"]
+            with open(log, "wb") as stderr:
+                second = subprocess.Popen([*command, f"--mcp={client.socket_path}", url], stderr=stderr)
+            try:
+                deadline = time.monotonic() + devtools["TIMEOUT_SECONDS"]
+                while "already listens" not in log.read_text(errors="replace"):
+                    assert second.poll() is None, "The second browser exited"
+                    assert time.monotonic() < deadline, log.read_text(errors="replace")
+                    time.sleep(0.05)
+                # NB: The second browser gets time to say it again, which it must not.
+                time.sleep(1)
+            finally:
+                devtools["stop"](second)
+            lines = [line for line in log.read_text(errors="replace").splitlines() if "MCP server" in line]
+            assert lines == ["Unable to launch the MCP server: Another Ladybird already listens on this socket"], lines
+        assert Path(client.socket_path).is_socket()
+        assert "Registration" in client.text("tabs_list")
+    print("PASS: A second browser on the same socket says that another Ladybird listens, once")
 
 
 if __name__ == "__main__":

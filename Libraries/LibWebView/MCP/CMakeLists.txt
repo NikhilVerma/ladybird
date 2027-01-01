@@ -2,6 +2,7 @@
 # so that adding one does not touch that file.
 target_sources(LibWebView PRIVATE
     CookieTools.cpp
+    FieldValues.cpp
     InteractTools.cpp
     PageMirror.cpp
     Server.cpp
