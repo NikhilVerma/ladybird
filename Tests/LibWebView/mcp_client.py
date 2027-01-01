@@ -201,6 +201,6 @@ class Client:
 
 def ref(snapshot, name):
     for line in snapshot.splitlines():
-        if f'"{name}"' in line and (match := re.search(r"\[(e\d+(?:p\d+)?)\]", line)):
+        if f'"{name}"' in line and (match := re.search(r"\[(e\d+)\]", line)):
             return match[1]
     raise AssertionError(f"Missing reference for {name!r} in {snapshot}")

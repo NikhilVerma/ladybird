@@ -30,7 +30,7 @@ def test(args, origin, pages):
         full = client.text("page_read", mode="full", urls=True)
         assert "Complete all sections" in full and "-> /second.html" in full and "source=" not in full, full
         text = client.text("page_read", mode="text")
-        assert "Complete all sections" in text and not re.search(r"\[e\d+(?:p\d+)?\]", text), text
+        assert "Complete all sections" in text and not re.search(r"\[e\d+\]", text), text
         assert "secret-8127" not in full + text + client.text("page_find", query="Password")
         scoped = client.text("page_read", scope=name)
         assert f"[{name}]" in scoped and "Newsletter" not in scoped, scoped

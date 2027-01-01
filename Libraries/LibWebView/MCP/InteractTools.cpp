@@ -184,19 +184,40 @@ String quoted(StringView text)
     return builder.to_string_without_validation();
 }
 
-String dialog_footer(ViewWatch::Dialog const& dialog)
+String dialog_footer(ViewWatch::Dialog const& dialog, bool with_text)
 {
-    if (dialog.kind == Web::PendingDialog::None)
+    if (dialog.kind == Web::PendingDialog::None || !with_text)
         return "dialog open: call dialog with action accept or dismiss"_string;
     return MUST(String::formatted("dialog open: {} ({}): call dialog with action accept or dismiss", quoted(dialog.text), dialog_kind_name(dialog.kind)));
 }
 
-// A node as an error names it: its role, its name, and its ref.
-String describe_node(PageMirror const& mirror, AccessibilityNodeData const& node)
+String tab_is_gone()
+{
+    return "the tab is closed, or shows a page that agents may not use: call tabs_list"_string;
+}
+
+// NB: What a page says is for a client that may read pages. A client that may only act learns what it did, and not
+//     what the page answered.
+bool may_read(Session const* session)
+{
+    return session && session->server().permissions().allows(Permissions::Tier::Read);
+}
+
+// The tab, while it is one that agents may use: a tab can leave for a page of the browser or a file at any time.
+Optional<ViewImplementation&> usable_view(Session* session, u64 view_id)
+{
+    auto view = ViewImplementation::find_view_by_id(view_id);
+    if (!session || !view.has_value() || !is_tab_visible_to_agents(session->server(), *view))
+        return {};
+    return view;
+}
+
+// A node as an error names it: its role, its name, and its ref. The name is page text.
+String describe_node(PageMirror const& mirror, AccessibilityNodeData const& node, bool with_name)
 {
     StringBuilder builder;
     builder.append(node.role.is_empty() ? "element"_string : MUST(node.role.view().to_utf8()));
-    if (!node.name.is_empty())
+    if (with_name && !node.name.is_empty())
         builder.appendff(" {}", quoted(node.name.bytes_as_string_view().substring_view(0, min<size_t>(node.name.bytes_as_string_view().length(), 80))));
     builder.appendff(" [{}]", mirror.ref_for(node.id));
     return builder.to_string_without_validation();
@@ -505,8 +526,8 @@ public:
         , m_steps(move(steps))
         , m_observe(observe)
         , m_on_complete(move(on_complete))
-        , m_url_before(view.url().serialize())
-        , m_document_url_before(view.url().serialize(URL::ExcludeFragment::Yes))
+        , m_url_before(PageMirror::url_for_agents(view.url()))
+        , m_document_url_before(PageMirror::url_for_agents(view.url()))
         , m_tabs_before(tab_ids())
     {
     }
@@ -519,7 +540,7 @@ public:
         watch(*view);
 
         if (auto dialog = open_dialog(*view); dialog.has_value())
-            return complete_with_error(MUST(String::formatted("the page is blocked by a dialog. {}", dialog_footer(*dialog))));
+            return complete_with_error(MUST(String::formatted("the page is blocked by a dialog. {}", dialog_footer(*dialog, may_read(m_session.ptr())))));
 
         m_navigation_listener = view->add_navigation_listener({
             .on_load_start = [self = NonnullRefPtr { *this }](auto const&) {
@@ -533,14 +554,30 @@ public:
         });
 
         refresh_then([this] {
-            if (auto* mirror = this->mirror())
+            auto* mirror = this->mirror();
+            if (!mirror)
+                return;
+            // NB: A ref is good only for the document it was printed for. Every ref of the call is checked before
+            //     the snapshot below prints refs for the document that the tab shows now, which would make a ref of
+            //     an earlier document look current.
+            for (auto const& step : m_steps) {
+                auto ref = step.get_string("ref"sv);
+                if (!ref.has_value())
+                    continue;
+                auto node_id = mirror->node_id_for_ref(*ref);
+                if (!node_id.has_value())
+                    return step_failed(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *ref)), AlsoSettle::No);
+                if (*node_id == PageMirror::id_of_no_node)
+                    return step_failed(MUST(String::formatted("{}. No step ran.", PageMirror::stale_ref_message(*ref))), AlsoSettle::No);
+            }
+            if (m_observe == Observe::Diff && may_read(m_session.ptr()))
                 m_lines_before = snapshot_of(*mirror);
             run_next_step();
         });
     }
 
 private:
-    Optional<ViewImplementation&> view() const { return ViewImplementation::find_view_by_id(m_view_id); }
+    Optional<ViewImplementation&> view() const { return usable_view(m_session.ptr(), m_view_id); }
 
     PageMirror* mirror()
     {
@@ -561,15 +598,16 @@ private:
         auto view = this->view();
         auto* mirror = this->mirror();
         if (!mirror)
-            return step_failed("the tab is closed: call tabs_list"_string);
+            return step_failed(tab_is_gone());
         // NB: A page that shows a dialog answers nothing until the dialog closes.
         if (open_dialog(*view).has_value())
             return callback();
         mirror->refresh([self = NonnullRefPtr { *this }, callback = move(callback)](ErrorOr<void> result) mutable {
             if (!self->mirror())
-                return self->step_failed("the tab is closed: call tabs_list"_string);
-            if (result.is_error() && !self->mirror()->has_tree())
-                return self->step_failed(MUST(String::formatted("cannot read the page ({}): call page_read", result.error())));
+                return self->step_failed(tab_is_gone());
+            // NB: A tree that could not be fetched again is not the page as it is now, so nothing acts on it.
+            if (result.is_error())
+                return self->step_failed(MUST(String::formatted("the page did not answer ({}): call page_read", result.error())));
             callback();
         });
     }
@@ -602,10 +640,23 @@ private:
         run_next_step();
     }
 
-    void step_failed(String reason)
+    enum class AlsoSettle : u8 {
+        No,
+        Yes,
+    };
+
+    void step_failed(String reason, AlsoSettle also_settle = AlsoSettle::Yes)
     {
         if (m_finishing)
             return;
+        if (also_settle == AlsoSettle::No) {
+            // Nothing was done to the page, so there is nothing to wait for or to show.
+            m_finishing = true;
+            if (auto view = ViewImplementation::find_view_by_id(m_view_id); view.has_value() && m_navigation_listener.has_value())
+                view->remove_navigation_listener(*m_navigation_listener);
+            m_navigation_listener.clear();
+            return complete_with_error(move(reason));
+        }
         if (m_step_index < m_steps.size())
             m_results.append(MUST(String::formatted("{}: failed: {}", step_label(), reason)));
         else
@@ -634,9 +685,10 @@ private:
             step_failed(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *ref)));
             return nullptr;
         }
-        auto const* node = mirror->tree().node(*node_id);
+        // NB: The ref is printed as the client gave it: it may be of a document that is gone.
+        auto const* node = *node_id == PageMirror::id_of_no_node ? nullptr : mirror->tree().node(*node_id);
         if (!node) {
-            step_failed(PageMirror::stale_ref_message(mirror->ref_for(*node_id)));
+            step_failed(PageMirror::stale_ref_message(*ref));
             return nullptr;
         }
         return node;
@@ -689,7 +741,7 @@ private:
                 auto callback = move(answer->callback);
                 auto* mirror = self->mirror();
                 if (!mirror)
-                    return self->step_failed("the tab is closed: call tabs_list"_string);
+                    return self->step_failed(tab_is_gone());
                 auto const& tree = mirror->tree();
                 // A node that the tree leaves out cannot be placed, and a page that does not answer cannot be asked,
                 // so the click goes ahead, as the click of a user would.
@@ -708,7 +760,7 @@ private:
                 // A bare wrapper says little, so the nearest named thing around it stands in.
                 while (cover->name.is_empty() && cover->role != "dialog"sv && tree.node(cover->parent_id) && tree.node(cover->parent_id)->id != tree.root_id())
                     cover = tree.node(cover->parent_id);
-                self->step_failed(MUST(String::formatted("{} is covered by {}: act on that first, or pass force=true to click anyway", mirror->ref_for(node_id), describe_node(*mirror, *cover))));
+                self->step_failed(MUST(String::formatted("{} is covered by {}: act on that first, or pass force=true to click anyway", mirror->ref_for(node_id), describe_node(*mirror, *cover, may_read(self->m_session.ptr())))));
             };
 
             auto& view = *this->view();
@@ -729,9 +781,12 @@ private:
             return settle();
         auto view = this->view();
         if (!view.has_value())
-            return step_failed("the tab is closed: call tabs_list"_string);
+            return step_failed(tab_is_gone());
+        // NB: The user can take a grant back while a call runs.
+        if (!m_session->server().permissions().allows(Permissions::Tier::Interact))
+            return step_failed("permission denied: this browser no longer allows agents to act on pages"_string);
         if (auto dialog = open_dialog(*view); dialog.has_value())
-            return step_failed(MUST(String::formatted("a dialog opened, which blocks the page. {}", dialog_footer(*dialog))));
+            return step_failed(MUST(String::formatted("a dialog opened, which blocks the page. {}", dialog_footer(*dialog, may_read(m_session.ptr())))));
 
         auto const& step = this->step();
         auto type = step.get_string("type"sv).value_or(String {});
@@ -896,7 +951,7 @@ private:
         after(settle_check_interval, [this, requests_before, wanted = move(wanted), started_at]() mutable {
             auto view = this->view();
             if (!view.has_value())
-                return step_failed("the tab is closed: call tabs_list"_string);
+                return step_failed(tab_is_gone());
             auto& view_watch = watch(*view);
             if (view_watch.select_request_count == requests_before) {
                 if (MonotonicTime::now() - started_at < longest_wait_for_select_options)
@@ -937,6 +992,8 @@ private:
                     view->on_close_select_dropdown();
                 if (chosen_is_disabled)
                     return step_failed(MUST(String::formatted("the option {} is disabled", quoted(wanted))));
+                if (!may_read(m_session.ptr()))
+                    return step_failed(MUST(String::formatted("no option {}", quoted(wanted))));
                 return step_failed(MUST(String::formatted("no option {}: the options are {}", quoted(wanted), available.string_view())));
             }
 
@@ -992,31 +1049,38 @@ private:
 
         auto* mirror = this->mirror();
         if (!view.has_value() || !mirror) {
-            m_results.append("the tab closed: call tabs_list"_string);
+            m_results.append(tab_is_gone());
             return complete({});
         }
         if (open_dialog(*view).has_value() || m_observe == Observe::None)
             return complete({});
+        if (!may_read(m_session.ptr())) {
+            m_notes.append("this browser does not allow agents to read pages, so the page is not shown"_string);
+            return complete({});
+        }
 
-        mirror->refresh([self = NonnullRefPtr { *this }](ErrorOr<void>) {
+        mirror->refresh([self = NonnullRefPtr { *this }](ErrorOr<void> result) {
             auto view = self->view();
             auto* mirror = self->mirror();
             if (!view.has_value() || !mirror) {
-                self->m_results.append("the tab closed: call tabs_list"_string);
+                self->m_results.append(tab_is_gone());
                 return self->complete({});
             }
             // NB: A dialog can open while the page is asked for its tree, and the page then answers nothing.
             if (open_dialog(*view).has_value())
                 return self->complete({});
-            if (!is_tab_visible_to_agents(self->m_session->server(), *view))
+            // NB: An old tree is not the page as it is now, and may be of another document.
+            if (result.is_error() || !may_read(self->m_session.ptr())) {
+                self->m_notes.append("the page did not answer in time: call page_read"_string);
                 return self->complete({});
+            }
             self->complete(self->observation(*view, *mirror));
         });
     }
 
     Optional<String> observation(ViewImplementation& view, PageMirror& mirror)
     {
-        auto navigated = m_load_started || view.url().serialize(URL::ExcludeFragment::Yes) != m_document_url_before;
+        auto navigated = m_load_started || PageMirror::url_for_agents(view.url()) != m_document_url_before;
         if (m_observe == Observe::Diff && !navigated) {
             auto changes = diff_lines(m_lines_before, snapshot_of(mirror));
             if (changes.has_value()) {
@@ -1049,15 +1113,26 @@ private:
             builder.appendff("\n{}", *observation);
 
         // The events that an agent would otherwise have to look for.
+        auto with_page_text = may_read(m_session.ptr());
         if (auto view = this->view(); view.has_value()) {
-            if (auto url = view->url().serialize(); url != m_url_before)
-                builder.appendff("\nnavigated -> {}", url);
+            if (auto url = PageMirror::url_for_agents(view->url()); url != m_url_before || m_load_started) {
+                if (with_page_text)
+                    builder.appendff("\nnavigated -> {}", url);
+                else
+                    builder.append("\nnavigated"sv);
+            }
             if (auto dialog = open_dialog(*view); dialog.has_value())
-                builder.appendff("\n{}", dialog_footer(*dialog));
+                builder.appendff("\n{}", dialog_footer(*dialog, with_page_text));
+        } else if (ViewImplementation::find_view_by_id(m_view_id).has_value()) {
+            builder.append("\nnavigated to a page that agents may not use"sv);
         }
         for (auto tab : tab_ids()) {
-            if (!m_tabs_before.contains(tab))
+            if (m_tabs_before.contains(tab))
+                continue;
+            if (usable_view(m_session.ptr(), tab).has_value())
                 builder.appendff("\nnew tab t{}", tab);
+            else
+                builder.append("\na new tab opened: call tabs_list once it has loaded"sv);
         }
 
         ToolResult result;
@@ -1147,11 +1222,14 @@ public:
 
     void check()
     {
-        auto view = ViewImplementation::find_view_by_id(view_id);
-        if (!session || !view.has_value())
-            return finish(ToolResult::error("the tab closed while waiting: call tabs_list"_string));
+        auto view = usable_view(session.ptr(), view_id);
+        if (!view.has_value())
+            return finish(ToolResult::error(tab_is_gone()));
         if (auto dialog = open_dialog(*view); dialog.has_value())
-            return finish(ToolResult::error(MUST(String::formatted("the page is blocked by a dialog. {}", dialog_footer(*dialog)))));
+            return finish(ToolResult::error(MUST(String::formatted("the page is blocked by a dialog. {}", dialog_footer(*dialog, may_read(session.ptr()))))));
+        // NB: Whether a page has a text is what the page says, which is for a client that may read.
+        if ((text.has_value() || element_ref.has_value()) && !may_read(session.ptr()))
+            return finish(ToolResult::error("permission denied: this browser does not allow agents to read pages, so wait_for takes only url"_string));
 
         // OPTIMIZATION: The mirror follows the changes that the page sends, so the checks read the tree it holds. A
         //               whole tree is large on a large page, and is asked for only now and then.
@@ -1165,9 +1243,9 @@ public:
 private:
     void look()
     {
-        auto view = ViewImplementation::find_view_by_id(view_id);
-        if (!session || !view.has_value())
-            return finish(ToolResult::error("the tab closed while waiting: call tabs_list"_string));
+        auto view = usable_view(session.ptr(), view_id);
+        if (!view.has_value())
+            return finish(ToolResult::error(tab_is_gone()));
         auto& mirror = session->server().mirror_for(*view);
 
         if (is_satisfied(*view, mirror))
@@ -1182,7 +1260,7 @@ private:
     bool is_satisfied(ViewImplementation& view, PageMirror const& mirror) const
     {
         if (url.has_value()) {
-            auto current = view.url().serialize();
+            auto current = PageMirror::url_for_agents(view.url());
             if (view.is_loading() || !(current == *url || current.contains(*url)))
                 return false;
         }
@@ -1190,7 +1268,7 @@ private:
             return false;
         if (element_ref.has_value()) {
             auto node_id = mirror.node_id_for_ref(*element_ref);
-            auto const* node = node_id.has_value() ? mirror.tree().node(*node_id) : nullptr;
+            auto const* node = node_id.has_value() && *node_id != PageMirror::id_of_no_node ? mirror.tree().node(*node_id) : nullptr;
             auto is_visible = node && !mirror.tree().bounds_in_viewport(*node).is_empty();
             switch (state) {
             case State::Visible:
@@ -1249,8 +1327,14 @@ void run_wait_for(Session& session, JsonObject const& arguments, ToolCompletion 
     if (!view.has_value())
         return;
     watch(*view);
-    if (waiter->element_ref.has_value() && !session.server().mirror_for(*view).node_id_for_ref(*waiter->element_ref).has_value())
-        return on_complete(ToolResult::error(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *waiter->element_ref))));
+    if (waiter->element_ref.has_value()) {
+        auto node_id = session.server().mirror_for(*view).node_id_for_ref(*waiter->element_ref);
+        if (!node_id.has_value())
+            return on_complete(ToolResult::error(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *waiter->element_ref))));
+        // NB: A ref of a document that is gone must not come to mean a node of the page that replaced it.
+        if (*node_id == PageMirror::id_of_no_node)
+            return on_complete(ToolResult::error(PageMirror::stale_ref_message(*waiter->element_ref)));
+    }
 
     waiter->session = session.make_weak_ptr();
     waiter->view_id = view->view_id();
@@ -1300,7 +1384,7 @@ void run_dialog(Session& session, JsonObject const& arguments, ToolCompletion on
 
     StringBuilder builder;
     builder.appendff("{} the {}", accept ? "accepted"sv : "dismissed"sv, dialog_kind_name(dialog->kind));
-    if (dialog->kind != Web::PendingDialog::None)
+    if (dialog->kind != Web::PendingDialog::None && may_read(&session))
         builder.appendff(" {}", quoted(dialog->text));
     if (accept && text.has_value() && dialog->kind == Web::PendingDialog::Prompt)
         builder.appendff(" with the answer {}", quoted(*text));
@@ -1343,7 +1427,7 @@ void run_evaluate(Session& session, JsonObject const& arguments, ToolCompletion 
     if (!view.has_value())
         return;
     if (auto dialog = open_dialog(*view); dialog.has_value())
-        return on_complete(ToolResult::error(MUST(String::formatted("the page is blocked by a dialog. {}", dialog_footer(*dialog)))));
+        return on_complete(ToolResult::error(MUST(String::formatted("the page is blocked by a dialog. {}", dialog_footer(*dialog, may_read(&session))))));
     if (!view->page().is_open())
         return on_complete(ToolResult::error("the tab has no page to run a script in: navigate it first"_string));
 
@@ -1386,7 +1470,12 @@ void run_evaluate(Session& session, JsonObject const& arguments, ToolCompletion 
         if (auto on_complete = move(pending->on_complete))
             on_complete(move(result));
     };
-    auto finish_with_value = [finish](String text) {
+    auto finish_with_value = [finish, weak_session = session.make_weak_ptr(), view_id = view->view_id()](String text) {
+        // NB: The value is what the page says. It goes to a client that may read pages, of a tab that it may still use.
+        if (!usable_view(weak_session.ptr(), view_id).has_value())
+            return finish(ToolResult::error(tab_is_gone()));
+        if (!may_read(weak_session.ptr()))
+            return finish(ToolResult::text("the script ran. This browser does not allow agents to read pages, so its result is not shown."_string));
         if (text.bytes_as_string_view().length() > longest_result_in_bytes) {
             auto cut = text.bytes_as_string_view().substring_view(0, longest_result_in_bytes);
             // NB: The cut must not split a character.
@@ -1404,7 +1493,7 @@ void run_evaluate(Session& session, JsonObject const& arguments, ToolCompletion 
     });
 
     auto weak_view = view->make_weak_ptr();
-    view->js_console_input(wrapped.to_string_without_validation(), [finish, finish_with_value, weak_view, code = String { *code }](ErrorOr<DebuggerValue> result) {
+    view->js_console_input(wrapped.to_string_without_validation(), [finish, finish_with_value, weak_view, weak_session = session.make_weak_ptr(), code = String { *code }](ErrorOr<DebuggerValue> result) {
         if (result.is_error())
             return finish(ToolResult::error(MUST(String::formatted("the page did not run the script ({}): call evaluate again", result.error()))));
         auto const& value = result.value();
@@ -1415,10 +1504,13 @@ void run_evaluate(Session& session, JsonObject const& arguments, ToolCompletion 
         auto view = text.bytes_as_string_view();
         if (view.starts_with("mcp-value:"sv))
             return finish_with_value(MUST(String::from_utf8(view.substring_view("mcp-value:"sv.length()))));
-        if (view.starts_with("mcp-threw:"sv))
+        if (view.starts_with("mcp-threw:"sv)) {
+            if (!may_read(weak_session.ptr()))
+                return finish(ToolResult::error("the script threw an error"_string));
             return finish(ToolResult::error(MUST(String::formatted("the script threw: {}", view.substring_view("mcp-threw:"sv.length())))));
-        if (!weak_view)
-            return finish(ToolResult::error("the tab closed: call tabs_list"_string));
+        }
+        if (!weak_view || !usable_view(weak_session.ptr(), weak_view->view_id()).has_value())
+            return finish(ToolResult::error(tab_is_gone()));
 
         // The page forbids eval, so the script runs as console input itself.
         weak_view->js_console_input(code, [finish, finish_with_value](ErrorOr<DebuggerValue> result) {
