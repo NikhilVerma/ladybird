@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 import re
+import time
 
 from mcp_client import browser
 from mcp_client import ref
@@ -94,12 +95,153 @@ def test(args, origin, pages):
         ]:
             event = click(ref(dialogs, button))
             assert "dialog open" in event and question in event, event
-            client.text("dialog", action=action, **({"text": answer} if button == "Prompt" else {}))
+            dialog = re.search(r"dialog open \[(d\d+)\]", event)[1]
+            # An answer names the dialog it is for: none, or another, answers nothing.
+            error = client.text("dialog", action=action, expect_error=True)
+            assert "id" in error, error
+            error = client.text("dialog", action=action, id="d999999", expect_error=True)
+            assert dialog in error and "Nothing was answered" in error, error
+            if button != "Prompt":
+                error = client.text("dialog", action="accept", id=dialog, text="x", expect_error=True)
+                assert "Nothing was answered" in error, error
+            client.text("dialog", action=action, id=dialog, **({"text": answer} if button == "Prompt" else {}))
             client.text("wait_for", text=answer)
             assert answer in client.text("page_read")
         assert "42" in client.text("evaluate", code="6 * 7")
         print("PASS: Alert, confirm, prompt, and script evaluation")
 
+        guards_url = origin + "/guards.html"
+
+        def act(steps, **kwargs):
+            return client.text("act", steps=steps, **kwargs)
+
+        def script(code):
+            return client.text("evaluate", code=code).partition("\n")[2]
+
+        guards = navigate("guards")
+        field = ref(guards, "Field")
+        # The keys that use the clipboard are refused before any step runs.
+        for key in ("Control+v", "Mod+c", "Meta+x", "Shift+Insert"):
+            error = act([{"type": "fill", "ref": field, "text": "untouched"}, {"type": "press", "key": key}], expect_error=True)
+            assert "clipboard" in error and "No step ran" in error, error
+        assert script("document.getElementById('field').value") == "", "A refused call changed the page"
+        # The page gets a chord, and the browser does not act on it: Alt+ArrowLeft is no step back in the history.
+        result = act([{"type": "press", "ref": field, "key": "Alt+ArrowLeft"}, {"type": "press", "ref": field, "key": "Control+a"}])
+        assert "navigated" not in result, result
+        assert guards_url in client.text("tabs_list")
+        assert script("document.getElementById('log').textContent") == "chord ctrl+a"
+        assert script("history.length > 1") == "true"
+        print("PASS: Clipboard keys are refused and browser shortcuts do nothing")
+
+        # A long text arrives whole and in order, a few keys at a time.
+        long_text = "".join(chr(ord("a") + index % 26) for index in range(300))
+        act([{"type": "type", "ref": field, "text": long_text}], observe="none")
+        assert script("document.getElementById('field').value") == long_text
+        for steps, problem in [
+            ([{"type": "type", "text": "x" * 10001}], "10000"),
+            ([{"type": "type", "text": "x" * 6000}, {"type": "type", "text": "x" * 6000}], "10000"),
+            ([{"type": "fill", "ref": field}], "needs text"),
+            ([{"type": "fill", "ref": field, "text": 5}], "string"),
+            ([{"type": "click", "ref": field, "nonsense": 1}], "nonsense"),
+            ([{"type": "click", "x": "12", "y": 3}], "number"),
+            ([{"type": "click", "x": 1e300, "y": 3}], "number"),
+            ([{"type": "click"}], "needs a ref"),
+            ([{"type": "fill", "ref": field, "text": "y" * 50001}], "too long"),
+        ]:
+            error = act([{"type": "fill", "ref": field, "text": "changed"}, *steps], expect_error=True)
+            assert problem in error and "No step ran" in error, (problem, error)
+        assert script("document.getElementById('field').value") == long_text, "A refused call changed the page"
+        error = act([{"type": "click", "x": 5000, "y": 5000}], expect_error=True)
+        assert "outside the viewport" in error, error
+        print("PASS: A call is checked whole before it runs, and typing has a budget")
+
+        # Keys go to the element that the step names, or nowhere.
+        error = act([{"type": "type", "ref": ref(guards, "Jumpy"), "text": "secret"}], expect_error=True)
+        assert "focus" in error, error
+        assert script("document.getElementById('other').value") == ""
+        twins = ref(guards, "Twins")
+        error = act([{"type": "select", "ref": twins, "value": "Same"}], expect_error=True)
+        assert "2 options" in error, error
+        act([{"type": "select", "ref": twins, "value": "b"}])
+        assert script("document.querySelector('select').value") == "b"
+        act([{"type": "select", "ref": twins, "value": "Unique"}])
+        assert script("document.querySelector('select').value") == "c"
+        print("PASS: Keys need the focus, and an option must be the only match")
+
+        # A script runs once, whatever it does.
+        error = client.text("evaluate", code="window.runs += 1; throw new EvalError('blocked?')", expect_error=True)
+        assert "EvalError" in error, error
+        assert script("window.runs") == "1"
+        assert script("window.runs += 1") == "2"
+        print("PASS: A script runs exactly once")
+
+        # A ref says nothing of the page that takes its page's place, and no time means no waiting.
+        started = time.monotonic()
+        client.text("wait_for", text="Never present", timeout_ms=0, expect_error=True)
+        assert time.monotonic() - started < 2
+        # An element that is scrolled out of the viewport is in the page, and not visible.
+        client.text("evaluate", code="document.body.style.paddingBottom = '5000px'; scrollTo(0, 4000); 1")
+        client.text("wait_for", ref=field, state="hidden", timeout_ms=3000)
+        client.text("wait_for", ref=field, state="visible", timeout_ms=300, expect_error=True)
+        client.text("evaluate", code="scrollTo(0, 0); 1")
+        client.text("wait_for", ref=field, state="visible", timeout_ms=3000)
+        client.text("evaluate", code="setTimeout(() => location.href = 'second.html?late', 300); 1")
+        error = client.text("wait_for", ref=field, state="hidden", timeout_ms=5000, expect_error=True)
+        assert "another page" in error, error
+        print("PASS: Waits follow the document and the viewport")
+
+        # The steps after one that sends the tab elsewhere are not run.
+        guards = navigate("guards")
+        result = act(
+            [{"type": "click", "ref": ref(guards, "Leave")}, {"type": "type", "text": "secret"}, {"type": "press", "key": "Enter"}],
+            expect_error=True,
+        )
+        assert "navigated: 2 steps not run, read the new page" in result and "Second page" in result, result
+        assert script("document.body.textContent.includes('secret')") == "false"
+        print("PASS: A batch stops when the tab goes elsewhere")
+
+        # The error page of a load that failed is no website, but the tab can be sent somewhere else.
+        refused = "http://127.0.0.1:1/"
+        error = client.text("navigate", url=refused, expect_error=True)
+        assert error.startswith(f"could not load {refused}"), error
+        failed = re.search(rf"^(t\d+) \(load failed\) {re.escape(refused)}", client.text("tabs_list"), re.M)
+        assert failed and failed[1] == original, client.text("tabs_list")
+        for tool, arguments in [
+            ("page_read", {}),
+            ("page_find", {"query": "a"}),
+            ("act", {"steps": [{"type": "press", "key": "Tab"}]}),
+            ("evaluate", {"code": "1"}),
+            ("wait_for", {"url": "127.0.0.1"}),
+            ("screenshot", {}),
+        ]:
+            for tab in ({}, {"tab": original}):
+                error = client.text(tool, expect_error=True, **arguments, **tab)
+                assert "the page failed to load; navigate somewhere else" in error, (tool, error)
+        error = client.text("navigate", action="reload", expect_error=True)
+        assert error.startswith(f"could not load {refused}"), error
+        assert "Second page" in client.text("navigate", action="back")
+        client.text("navigate", url=refused, expect_error=True)
+        navigate("guards")
+        print("PASS: A tab whose page failed to load can only be sent somewhere else")
+
+        with browser(args, guards_url, "navigate,interact,evaluate") as blind:
+            blind.discover()
+            time.sleep(2)
+            secret = "guards.html"
+            answers = [
+                blind.text("wait_for", url=secret, timeout_ms=0, expect_error=True),
+                blind.text("wait_for", url="no-such-page", timeout_ms=0, expect_error=True),
+                blind.text("act", steps=[{"type": "press", "key": "Tab"}, {"type": "press", "key": "a"}]),
+                blind.text("act", steps=[{"type": "click", "ref": "e1"}], expect_error=True),
+                blind.text("evaluate", code="location.href"),
+                blind.text("evaluate", code="throw new Error(location.href)", expect_error=True),
+            ]
+            assert "permission denied" in answers[0] and answers[0] == answers[1], answers[:2]
+            for answer in answers:
+                assert secret not in answer and "127.0.0.1" not in answer and "Guards" not in answer, answer
+        print("PASS: Without the read tier, no URL, text or state of a page comes back")
+
+        navigate("dialogs")
         client.text("tabs", action="open", url=url)
         opened = client.ready(url)
         assert opened != original

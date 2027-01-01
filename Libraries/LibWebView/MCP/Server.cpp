@@ -231,6 +231,9 @@ private:
                 break;
             }
 
+            // NB: A line that ends in the bytes just read can be too long as well.
+            if (*line_end - m_line_start > longest_message_in_bytes)
+                return close_soon();
             auto line = MUST(ByteBuffer::copy(m_incoming.bytes().slice(m_line_start, *line_end - m_line_start)));
             m_line_start = *line_end + 1;
             m_scan_offset = m_line_start;

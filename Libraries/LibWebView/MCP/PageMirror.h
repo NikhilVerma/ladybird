@@ -101,7 +101,18 @@ public:
     String header_line() const;
     // The same without the word in front, as tabs_list prints it: the tab's ID, its title, and its URL.
     static String tab_line(ViewImplementation const&);
+    // The same for a tab whose page did not load: its ID and the URL, and no title, which is the error page's.
+    static String failed_tab_line(ViewImplementation const&);
     String page_content_opening_line() const;
+    // Whether the tab shows a website: a document that a server sent over http or https. A page of the browser is none,
+    // and neither is what the browser shows in place of a website under the website's URL: an error page, or the PDF
+    // viewer. Every tool asks this, at the start of a call and whenever it goes on after a wait.
+    static bool shows_a_website(ViewImplementation const&);
+    // Whether the tab shows the browser's error page for a website that did not load. Such a tab is no website, so
+    // nothing reads it or acts on it, but an agent may know of it and send it somewhere else.
+    static bool shows_a_failed_load(ViewImplementation const&);
+    // The document the tab shows, which whatever a tool reads of the tab or does to it belongs to.
+    static Optional<Web::HTML::CrossProcessId> document_of(ViewImplementation const&);
     // A URL as agents see it: without a user name, a password, or a fragment.
     static String url_for_agents(URL::URL);
     static StringView page_content_closing_line() { return "</page-content>"sv; }

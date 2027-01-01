@@ -90,15 +90,19 @@ bool is_tab_visible_to_agents(Server&, ViewImplementation const& view)
     // What the user does in a private window stays out of what agents see.
     if (view.is_private() == IsPrivate::Yes)
         return false;
-    return view.url().scheme().is_one_of("http"sv, "https"sv);
+    return PageMirror::shows_a_website(view);
 }
 
-// The document the tab shows, which whatever a tool reads of the tab belongs to.
+// A tab whose website did not load shows the browser's error page. Agents may know of the tab and send it somewhere
+// else. They read nothing of it, and do nothing to it.
+static bool is_tab_with_failed_load(ViewImplementation const& view)
+{
+    return is_tab(view) && view.is_private() != IsPrivate::Yes && PageMirror::shows_a_failed_load(view);
+}
+
 static Optional<Web::HTML::CrossProcessId> document_of(ViewImplementation const& view)
 {
-    if (!view.has_traversable())
-        return {};
-    return view.traversable().active_document().id();
+    return PageMirror::document_of(view);
 }
 
 // The tab the user looks at. A browser without windows has none, so its first tab stands in.
@@ -135,7 +139,13 @@ static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject co
     auto may_use = [&](ViewImplementation const& view) {
         if (is_tab_visible_to_agents(server, view))
             return true;
-        return allow_own_blank_tab == AllowOwnBlankTab::Yes && is_tab(view) && server.is_blank_tab_of(session, view);
+        if (allow_own_blank_tab != AllowOwnBlankTab::Yes)
+            return false;
+        // NB: A call that only sends the tab somewhere may also use a tab whose page did not load.
+        return is_tab_with_failed_load(view) || (is_tab(view) && server.is_blank_tab_of(session, view));
+    };
+    auto answer_that_load_failed = [&](ViewImplementation const& view) {
+        on_complete(ToolResult::error(MUST(String::formatted("{}: the page failed to load; navigate somewhere else", tab_id(view)))));
     };
     auto answer_that_tab_is_blank = [&](ViewImplementation const& view) {
         on_complete(ToolResult::error(MUST(String::formatted("{} shows no website yet: call navigate with a url and tab=\"{}\"", tab_id(view), tab_id(view)))));
@@ -150,6 +160,10 @@ static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject co
         auto view = tab_named(name->as_string());
         if (view.has_value() && !may_use(*view) && server.is_blank_tab_of(session, *view)) {
             answer_that_tab_is_blank(*view);
+            return {};
+        }
+        if (view.has_value() && !may_use(*view) && is_tab_with_failed_load(*view)) {
+            answer_that_load_failed(*view);
             return {};
         }
         if (!view.has_value() || !may_use(*view)) {
@@ -168,6 +182,10 @@ static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject co
                 answer_that_tab_is_blank(*view);
                 return {};
             }
+            if (is_tab_with_failed_load(*view)) {
+                answer_that_load_failed(*view);
+                return {};
+            }
         }
         session.last_tab.clear();
     }
@@ -175,6 +193,14 @@ static Optional<ViewImplementation&> resolve_tab(Session& session, JsonObject co
     auto view = active_tab();
     if (!view.has_value()) {
         on_complete(ToolResult::error("the browser has no open tab"_string));
+        return {};
+    }
+    if (may_use(*view) && is_tab_with_failed_load(*view)) {
+        session.last_tab = view->view_id();
+        return view;
+    }
+    if (is_tab_with_failed_load(*view)) {
+        answer_that_load_failed(*view);
         return {};
     }
     if (!is_tab_visible_to_agents(server, *view)) {
@@ -421,6 +447,14 @@ static void navigate_and_read(Session& session, ViewImplementation& view, Functi
         if (outcome == LoadOutcome::NothingLoaded)
             notes.appendff("{}--- no new page loaded ---", notes.is_empty() ? ""sv : "\n"sv);
 
+        // NB: That a load failed is what the browser says, not the page. The error page itself is not read.
+        if (is_tab_with_failed_load(*view)) {
+            if (server.permissions().allows(Permissions::Tier::Read))
+                on_complete(ToolResult::error(MUST(String::formatted("could not load {}: the browser shows its error page. Navigate somewhere else", PageMirror::url_for_agents(view->url())))));
+            else
+                on_complete(ToolResult::error("could not load the page: the browser shows its error page. Navigate somewhere else"_string));
+            return;
+        }
         if (!server.permissions().allows(Permissions::Tier::Read)) {
             // NB: Sending a tab somewhere does not come with the right to read what is there.
             if (notes.is_empty())
@@ -478,7 +512,7 @@ static void run_tabs_list(Session& session, JsonObject const&, ToolCompletion on
     auto& server = session.server();
     Vector<ViewImplementation*> tabs;
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        if (is_tab_visible_to_agents(server, view))
+        if (is_tab_visible_to_agents(server, view) || is_tab_with_failed_load(view))
             tabs.append(&view);
         return IterationDecision::Continue;
     });
@@ -487,7 +521,7 @@ static void run_tabs_list(Session& session, JsonObject const&, ToolCompletion on
     auto active = active_tab();
     StringBuilder builder;
     for (auto* view : tabs) {
-        builder.append(PageMirror::tab_line(*view));
+        builder.append(is_tab_with_failed_load(*view) ? PageMirror::failed_tab_line(*view) : PageMirror::tab_line(*view));
         if (active.has_value() && &*active == view)
             builder.append(" active"sv);
         if (view->is_loading())
@@ -649,22 +683,23 @@ static void run_screenshot(Session& session, JsonObject const& arguments, ToolCo
         ToolCompletion on_complete;
         RefPtr<Core::Timer> timeout;
         WeakPtr<Session> session;
+        RefPtr<Server::ScreenshotSlots> slots;
     };
     auto pending = adopt_ref(*new Pending);
     pending->on_complete = move(on_complete);
     pending->session = session.make_weak_ptr();
-    server.did_start_screenshot();
+    // NB: The slot is given back when the screenshot ends, whether or not the client that asked is still there.
+    pending->slots = server.screenshot_slots();
+    ++pending->slots->under_way;
     auto finish = [pending](ToolResult result) {
         if (auto timeout = move(pending->timeout)) {
             timeout->stop();
             timeout->on_timeout = nullptr;
         }
-        if (auto on_complete = move(pending->on_complete)) {
-            // NB: A session outlives neither its connection nor the server, so a live one means a live server.
-            if (pending->session)
-                pending->session->server().did_finish_screenshot();
+        if (auto slots = move(pending->slots))
+            --slots->under_way;
+        if (auto on_complete = move(pending->on_complete))
             on_complete(move(result));
-        }
     };
 
     auto request_id = Application::the().request_screenshot(view->page(), [finish, pending, max_width, visible_size, tab = tab_id(*view), view_id = view->view_id(), document = document_of(*view)](Optional<Gfx::ShareableBitmap> screenshot) {
@@ -703,7 +738,7 @@ static void run_navigate(Session& session, JsonObject const& arguments, ToolComp
     if (action.has_value()) {
         if (!action->is_one_of("back"sv, "forward"sv, "reload"sv))
             return on_complete(ToolResult::error("action is one of \"back\", \"forward\", \"reload\""_string));
-        auto view = resolve_tab(session, arguments, on_complete);
+        auto view = resolve_tab(session, arguments, on_complete, AllowOwnBlankTab::Yes);
         if (!view.has_value())
             return;
         if (*action != "reload"sv) {

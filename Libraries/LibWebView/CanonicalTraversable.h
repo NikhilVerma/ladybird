@@ -113,6 +113,7 @@ public:
     using DialogReply = Variant<IPC::Reply<>, IPC::Reply<bool>, IPC::Reply<Optional<Utf16String>>>;
     // Whether a document of the tab shows a dialog, which blocks the whole tab.
     bool has_open_dialog() const { return m_dialog.has_value(); }
+    Web::PendingDialog open_dialog_kind() const { return m_dialog.has_value() ? m_dialog->kind : Web::PendingDialog::None; }
     void open_dialog(WebContentPage&, Web::PendingDialog, Utf16String const&, DialogReply, Optional<Web::HTML::CrossProcessId> check_id = {});
     void close_dialog(Web::PendingDialog, bool accepted = false, Optional<Utf16String> const& response = {}, Optional<Web::HTML::CrossProcessId> check_id = {});
     void definitely_close_top_level_traversable(bool prompt_to_unload);

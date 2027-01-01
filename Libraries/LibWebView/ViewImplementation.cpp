@@ -16,6 +16,7 @@
 #include <AK/Random.h>
 #include <AK/ScopeGuard.h>
 #include <AK/String.h>
+#include <AK/TemporaryChange.h>
 #include <AK/Time.h>
 #include <LibCompositing/FrameFitting.h>
 #include <LibCompositing/PausedDebuggerOverlay.h>
@@ -2045,6 +2046,12 @@ static CanonicalDocument* extension_command_document(ViewImplementation& source)
     return source.has_traversable() ? &source.traversable().active_document() : nullptr;
 }
 
+void ViewImplementation::enqueue_input_event_from_agent(Web::InputEvent event)
+{
+    TemporaryChange change { m_enqueues_input_from_agent, true };
+    enqueue_input_event(move(event));
+}
+
 void ViewImplementation::enqueue_input_event(Web::InputEvent event)
 {
     if (!m_accepts_input)
@@ -2100,8 +2107,10 @@ void ViewImplementation::enqueue_input_event(Web::InputEvent event)
         allow_text_replacement_request_for(key_event->key == Web::UIEvents::KeyCode::Key_Return ? '\n' : key_event->code_point);
 
     // User input enables a single request for an external URL.
-    if ((key_event && key_event->type == Web::KeyEvent::Type::KeyDown && !key_event->repeat
-            && first_is_one_of(key_event->key, Web::UIEvents::KeyCode::Key_Return, Web::UIEvents::KeyCode::Key_Space))
+    if (m_enqueues_input_from_agent) {
+        // An agent's input enables none.
+    } else if ((key_event && key_event->type == Web::KeyEvent::Type::KeyDown && !key_event->repeat
+                   && first_is_one_of(key_event->key, Web::UIEvents::KeyCode::Key_Return, Web::UIEvents::KeyCode::Key_Space))
         || (mouse_event && mouse_event->type == Web::MouseEvent::Type::MouseDown
             && first_is_one_of(mouse_event->button, Web::UIEvents::MouseButton::Primary, Web::UIEvents::MouseButton::Middle))) {
         m_external_url_request_policy.allow_next_request();
@@ -2127,6 +2136,7 @@ void ViewImplementation::enqueue_input_event(Web::InputEvent event)
     m_pending_input_events.append({ .event = move(event), .endpoint = page(), .tab_page = page() });
 
     auto& pending = m_pending_input_events.last();
+    pending.from_agent = m_enqueues_input_from_agent;
     if (gives_user_activation) {
         auto now = MonotonicTime::now();
         pending.user_activation_time = now;
@@ -2135,14 +2145,14 @@ void ViewImplementation::enqueue_input_event(Web::InputEvent event)
         });
         m_inputs_to_open_links_in_new_tabs.append({ Web::input_event_id(pending.event), now });
     }
-    if (is_paste_shortcut(pending.event))
+    if (is_paste_shortcut(pending.event) && !pending.from_agent)
         pending.paste_shortcut_time = MonotonicTime::now();
     // A focused navigable another page hosts takes key events directly.
     auto* key = pending.event.get_pointer<Web::KeyEvent>();
     if (key)
         pending.endpoint = focused_navigable_host();
 
-    pending.history_delta = history_traversal_delta(pending.event);
+    pending.history_delta = pending.from_agent ? 0 : history_traversal_delta(pending.event);
     if (pending.history_delta) {
         auto document_id = traversable().active_document().id();
         auto step_index = traversable().effective_current_session_history_step_index();
@@ -2488,7 +2498,7 @@ void ViewImplementation::did_finish_handling_input_event(Badge<WebContentPage>, 
 
     // The focus can move to a navigable in another process while a key event is on its way to the page that had it,
     // which then drops the event. The page the focus moved to takes the event instead.
-    if (pending_input.event.has<Web::KeyEvent>() && event_result == Web::EventResult::Dropped && !pending_input.redirected_after_focus_moved) {
+    if (pending_input.event.has<Web::KeyEvent>() && event_result == Web::EventResult::Dropped && !pending_input.redirected_after_focus_moved && !pending_input.from_agent) {
         if (auto& host = focused_navigable_host(); &host != pending_input.endpoint.ptr()) {
             pending_input.redirected_after_focus_moved = true;
             pending_input.endpoint = host;
@@ -2570,6 +2580,10 @@ void ViewImplementation::finish_input_event(PendingInputEvent const& pending, We
         traverse();
         return;
     }
+
+    // What a page leaves of an agent's input is no shortcut of an extension or the browser.
+    if (pending.from_agent)
+        return;
 
     if (auto const* key = event.get_pointer<Web::KeyEvent>(); key && dispatch_extension_command(*this, *key, pending.shortcut_document.ptr()))
         return;

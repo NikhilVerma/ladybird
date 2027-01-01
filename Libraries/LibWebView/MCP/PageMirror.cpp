@@ -7,15 +7,18 @@
 #include <AK/CharacterTypes.h>
 #include <AK/HashMap.h>
 #include <AK/HashTable.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
 #include <LibCore/Timer.h>
 #include <LibGfx/Rect.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
+#include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/MCP/PageMirror.h>
 #include <LibWebView/ViewImplementation.h>
+#include <LibWebView/WebContentPage.h>
 
 namespace WebView::MCP {
 
@@ -654,7 +657,7 @@ static Optional<Gfx::IntRect> viewport_of(ViewImplementation const& view)
 }
 
 // The document the tab shows, which a tree and everything read of it belong to.
-static Optional<Web::HTML::CrossProcessId> document_of(ViewImplementation const& view)
+Optional<Web::HTML::CrossProcessId> PageMirror::document_of(ViewImplementation const& view)
 {
     if (!view.has_traversable())
         return {};
@@ -662,9 +665,44 @@ static Optional<Web::HTML::CrossProcessId> document_of(ViewImplementation const&
 }
 
 // NB: Agents read websites, and nothing else the browser shows: not its own pages, an extension's, or a file.
+// NB: The URL of a tab is that of its history entry, which a page of the browser can have too: the error page of a
+//     load that failed, and the PDF viewer. So the document itself is asked as well.
+bool PageMirror::shows_a_website(ViewImplementation const& view)
+{
+    if (!view.has_traversable())
+        return false;
+    if (!view.url().scheme().is_one_of("http"sv, "https"sv))
+        return false;
+    auto const& traversable = view.traversable();
+    auto const& document = traversable.active_document();
+    if (document.is_the_browsers_own())
+        return false;
+    if (!document.creation_url().scheme().is_one_of("http"sv, "https"sv))
+        return false;
+    if (auto page = traversable.display_page(); page && page->web_ui())
+        return false;
+    return true;
+}
+
+bool PageMirror::shows_a_failed_load(ViewImplementation const& view)
+{
+    if (!view.has_traversable() || !view.url().scheme().is_one_of("http"sv, "https"sv))
+        return false;
+    return view.traversable().active_document().creation_url() == URL::about_error();
+}
+
 static bool is_readable_document(ViewImplementation const& view)
 {
-    return view.url().scheme().is_one_of("http"sv, "https"sv);
+    return PageMirror::shows_a_website(view);
+}
+
+// NB: A view has one callback for each message, and a callback that wraps another cannot be taken out again. So each
+//     view gets one pair of wrappers for as long as it lives, and they find the mirror that the view has now: a
+//     server that stops and starts again makes new mirrors, and must not wrap the wrappers once more.
+static HashMap<u64, WeakPtr<PageMirror>>& mirrors_by_view()
+{
+    static NeverDestroyed<HashMap<u64, WeakPtr<PageMirror>>> mirrors;
+    return *mirrors;
 }
 
 NonnullOwnPtr<PageMirror> PageMirror::create(ViewImplementation& view)
@@ -677,17 +715,25 @@ PageMirror::PageMirror(ViewImplementation& view)
     , m_tree(make<AccessibilityTreeManager>())
     , m_last_change_time(MonotonicTime::now())
 {
-    view.on_accessibility_tree_received = [previous = move(view.on_accessibility_tree_received), weak_self = make_weak_ptr()](u64 sequence, EncodedAccessibilityTree tree) {
+    auto& mirrors = mirrors_by_view();
+    mirrors.remove_all_matching([](auto view_id, auto const&) { return !ViewImplementation::find_view_by_id(view_id).has_value(); });
+    auto view_id = view.view_id();
+    auto is_watched = mirrors.contains(view_id);
+    mirrors.set(view_id, make_weak_ptr());
+    if (is_watched)
+        return;
+
+    view.on_accessibility_tree_received = [previous = move(view.on_accessibility_tree_received), view_id](u64 sequence, EncodedAccessibilityTree tree) {
         if (previous)
             previous(sequence, tree);
-        if (weak_self)
-            weak_self->did_receive_tree(sequence, tree);
+        if (auto mirror = mirrors_by_view().get(view_id).value_or({}))
+            mirror->did_receive_tree(sequence, tree);
     };
-    view.on_accessibility_tree_changed = [previous = move(view.on_accessibility_tree_changed), weak_self = make_weak_ptr()](u64 base_sequence, u64 sequence, EncodedAccessibilityTreeDelta delta) {
+    view.on_accessibility_tree_changed = [previous = move(view.on_accessibility_tree_changed), view_id](u64 base_sequence, u64 sequence, EncodedAccessibilityTreeDelta delta) {
         if (previous)
             previous(base_sequence, sequence, delta);
-        if (weak_self)
-            weak_self->did_receive_delta(base_sequence, sequence, delta);
+        if (auto mirror = mirrors_by_view().get(view_id).value_or({}))
+            mirror->did_receive_delta(base_sequence, sequence, delta);
     };
 }
 
@@ -875,6 +921,11 @@ String PageMirror::tab_line(ViewImplementation const& view)
 {
     auto title = collapse_whitespace(view.title().to_utf8(), longest_name_in_code_points);
     return MUST(String::formatted("t{} {} {}", view.view_id(), quoted(title), url_for_agents(view.url())));
+}
+
+String PageMirror::failed_tab_line(ViewImplementation const& view)
+{
+    return MUST(String::formatted("t{} (load failed) {}", view.view_id(), url_for_agents(view.url())));
 }
 
 String PageMirror::header_line() const

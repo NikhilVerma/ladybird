@@ -1,0 +1,25 @@
+<!doctype html>
+<title>Guards</title>
+<label>Field <input id="field"></label>
+<input aria-label="Jumpy" onfocus="document.getElementById('other').focus()">
+<input id="other" aria-label="Other">
+<select aria-label="Twins">
+    <option value="none">Pick</option>
+    <option value="a">Same</option>
+    <option value="b">Same</option>
+    <option value="c">Unique</option>
+</select>
+<a href="second.html?from=guards">Leave</a>
+<button onclick="confirm('Sure?')">Ask</button>
+<h1 id="log">nothing</h1>
+<script>
+    window.runs = 0;
+    const log = document.getElementById("log");
+    document.getElementById("field").addEventListener("keydown", event => {
+        if (event.ctrlKey || event.altKey || event.metaKey)
+            log.textContent = "chord " + (event.ctrlKey ? "ctrl+" : "") + (event.altKey ? "alt+" : "") + event.key;
+    });
+    document.addEventListener("paste", event => {
+        log.textContent = "pasted " + event.clipboardData.getData("text");
+    });
+</script>

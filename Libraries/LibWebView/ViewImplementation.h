@@ -447,6 +447,10 @@ public:
     bool scales_frames_to_fit() const { return m_scales_frames_to_fit; }
     void enable_picture_in_picture_controls();
     void enqueue_input_event(Web::InputEvent);
+    // Input that an agent sends through the MCP server. The page takes it as it takes the user's, but it is not the
+    // user's: it reads no clipboard, opens no other application, and is no shortcut of the browser or an extension.
+    void enqueue_input_event_from_agent(Web::InputEvent);
+    bool has_pending_input_events() const { return !m_pending_input_events.is_empty(); }
     // A view that does not accept input drops the events it gets, such as one that the user cannot see yet.
     bool accepts_input() const { return m_accepts_input; }
     void set_accepts_input(bool accepts_input) { m_accepts_input = accepts_input; }
@@ -1304,6 +1308,9 @@ protected:
         // When the view delivered a paste shortcut, until the page reads the clipboard for it.
         Optional<MonotonicTime> paste_shortcut_time {};
         WeakPtr<CanonicalDocument> shortcut_document {};
+
+        // Set for input that an agent sent, which the browser itself never acts on.
+        bool from_agent { false };
     };
     Vector<PendingInputEvent> m_pending_input_events;
 
@@ -1654,6 +1661,7 @@ protected:
     bool m_is_extension_popup { false };
     Optional<u64> m_extension_sidebar_window;
     bool m_accepts_input { true };
+    bool m_enqueues_input_from_agent { false };
     // NB: Counted so that whether this view owns another is known without looking at every view.
     size_t m_owned_view_count { 0 };
     bool m_counts_as_owned_view { false };

@@ -10,6 +10,7 @@
 #include <AK/Error.h>
 #include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
 #include <AK/String.h>
 #include <AK/StringView.h>
@@ -61,9 +62,13 @@ public:
     void forget_session(u64 session_id);
 
     // What all clients together may have under way.
-    bool may_start_screenshot() const { return m_screenshots_under_way < 2; }
-    void did_start_screenshot() { ++m_screenshots_under_way; }
-    void did_finish_screenshot() { --m_screenshots_under_way; }
+    // NB: A screenshot can end after the client that asked for it has left, and after the server has stopped. So
+    //     whoever takes a slot holds the count itself, and gives the slot back whatever happens.
+    struct ScreenshotSlots : public RefCounted<ScreenshotSlots> {
+        size_t under_way { 0 };
+    };
+    bool may_start_screenshot() const { return m_screenshot_slots->under_way < 2; }
+    NonnullRefPtr<ScreenshotSlots> screenshot_slots() const { return m_screenshot_slots; }
 
 private:
     class Connection;
@@ -91,7 +96,7 @@ private:
     u64 m_socket_inode { 0 };
     HashMap<u64, NonnullOwnPtr<Connection>> m_connections;
     u64 m_next_connection_id { 1 };
-    size_t m_screenshots_under_way { 0 };
+    NonnullRefPtr<ScreenshotSlots> m_screenshot_slots { adopt_ref(*new ScreenshotSlots) };
     HashMap<u64, NonnullOwnPtr<PageMirror>> m_mirrors;
     HashMap<u64, TabOwner> m_tab_owners;
 };
