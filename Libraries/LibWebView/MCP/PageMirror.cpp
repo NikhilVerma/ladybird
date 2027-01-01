@@ -12,6 +12,7 @@
 #include <LibGfx/Rect.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/MCP/PageMirror.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -20,6 +21,12 @@ namespace WebView::MCP {
 static constexpr auto refresh_timeout = AK::Duration::from_seconds(5);
 static constexpr size_t longest_name_in_code_points = 300;
 static constexpr size_t longest_name_from_content_in_code_points = 120;
+// What one snapshot may cost the browser, however large the page is and whatever it says of itself.
+static constexpr size_t most_nodes_visited_per_snapshot = 400000;
+static constexpr size_t most_bytes_per_snapshot = 8 * MiB;
+// A ref is a node's number within its process, plus this much for each further process the tab has had a document in.
+static constexpr i64 ref_numbers_per_process = 100000000;
+static constexpr size_t most_processes_with_short_refs = 40;
 
 static bool is_space(u32 code_point)
 {
@@ -126,16 +133,9 @@ static bool is_block(AccessibilityNodeData const& node)
     return !node.display.is_empty() && !node.display.starts_with("inline"sv) && node.display != "contents"sv;
 }
 
-// NB: A node's ID is its DOM node's, which starts with a number for its process that every node of a document shares.
-//     A ref leaves that number out when it is the root's, which keeps refs short.
+// NB: A node's ID is its DOM node's: the number of its process in the upper half, and a number that the process gives
+//     each node once in the lower half. Refs leave the process out, which keeps them short.
 static constexpr i64 node_id_prefix_mask = ~static_cast<i64>(NumericLimits<u32>::max());
-
-static String ref_for_node(AccessibilityTreeManager const& tree, i64 node_id)
-{
-    if (!tree.is_empty() && (node_id & node_id_prefix_mask) == (tree.root_id() & node_id_prefix_mask))
-        return MUST(String::formatted("e{}", node_id & ~node_id_prefix_mask));
-    return MUST(String::formatted("e{}", node_id));
-}
 
 String SnapshotLine::indented() const
 {
@@ -151,13 +151,17 @@ namespace {
 // Turns a tree into the lines of a snapshot.
 class Renderer {
 public:
-    Renderer(AccessibilityTreeManager const& tree, SnapshotOptions const& options, Optional<Gfx::IntRect> viewport, Optional<URL::URL> page_url)
-        : m_tree(tree)
+    Renderer(PageMirror const& mirror, SnapshotOptions const& options, Optional<Gfx::IntRect> viewport, Optional<URL::URL> page_url)
+        : m_mirror(mirror)
+        , m_tree(mirror.tree())
         , m_options(options)
         , m_viewport(move(viewport))
         , m_page_url(move(page_url))
     {
     }
+
+    // Whether the page was too large to render whole, so the lines stop early.
+    bool ran_out_of_budget() const { return m_ran_out_of_budget; }
 
     Vector<SnapshotLine> render(i64 start_id)
     {
@@ -175,7 +179,8 @@ public:
                 continue;
             if (m_options.mode == SnapshotOptions::Mode::Text) {
                 StringBuilder builder;
-                for (i32 i = 0; i < entry.heading_level; ++i)
+                // NB: The page says what level a heading has, and it can say any number.
+                for (i32 i = 0; i < min(entry.heading_level, 6); ++i)
                     builder.append('#');
                 if (entry.heading_level > 0)
                     builder.append(' ');
@@ -240,7 +245,7 @@ public:
         if (!name.is_empty())
             builder.appendff(" {}", quoted(name));
         if (always_with_ref || has_ref(node))
-            builder.appendff(" [{}]", ref_for_node(m_tree, node.id));
+            builder.appendff(" [{}]", m_mirror.ref_for(node.id));
 
         auto const& details = *node.details;
         if (node.is_password) {
@@ -366,6 +371,10 @@ private:
         auto const* node = m_tree.node(node_id);
         if (!node)
             return;
+        if (++m_nodes_visited > most_nodes_visited_per_snapshot || m_bytes > most_bytes_per_snapshot) {
+            m_ran_out_of_budget = true;
+            return;
+        }
         if (is_text_leaf(*node)) {
             visit_text_leaf(*node, depth, parent_name);
             return;
@@ -392,6 +401,7 @@ private:
             entry.depth = depth;
             entry.node_id = node_id;
             entry.text = line_for(*node, name, false);
+            m_bytes += entry.text.bytes().size();
             m_entries.append(move(entry));
             m_text_is_broken = true;
         }
@@ -425,6 +435,7 @@ private:
         // Adjacent text leaves read as one text.
         if (!m_text_is_broken && !m_entries.is_empty() && m_entries.last().is_text && m_entries.last().depth == depth) {
             m_entries.last().raw_text.append(node.name);
+            m_bytes += node.name.bytes().size();
             return;
         }
         if (node.name.bytes_as_string_view().is_whitespace())
@@ -436,6 +447,7 @@ private:
         entry.parent_name = parent_name;
         entry.heading_level = m_heading_level;
         entry.raw_text.append(node.name);
+        m_bytes += node.name.bytes().size();
         m_entries.append(move(entry));
         m_text_is_broken = false;
     }
@@ -500,6 +512,7 @@ private:
         return neutralize_markers(collapse_whitespace(builder.string_view(), longest_name_in_code_points));
     }
 
+    PageMirror const& m_mirror;
     AccessibilityTreeManager const& m_tree;
     SnapshotOptions m_options;
     Optional<Gfx::IntRect> m_viewport;
@@ -511,6 +524,9 @@ private:
     bool m_text_is_broken { true };
     size_t m_select_depth { 0 };
     i32 m_heading_level { 0 };
+    size_t m_nodes_visited { 0 };
+    size_t m_bytes { 0 };
+    bool m_ran_out_of_budget { false };
 };
 
 }
@@ -522,6 +538,20 @@ static Optional<Gfx::IntRect> viewport_of(ViewImplementation const& view)
         scale = 1;
     auto size = view.viewport_size();
     return Gfx::IntRect { 0, 0, static_cast<int>(size.width().value() / scale), static_cast<int>(size.height().value() / scale) };
+}
+
+// The document the tab shows, which a tree and everything read of it belong to.
+static Optional<Web::HTML::CrossProcessId> document_of(ViewImplementation const& view)
+{
+    if (!view.has_traversable())
+        return {};
+    return view.traversable().active_document().id();
+}
+
+// NB: Agents read websites, and nothing else the browser shows: not its own pages, an extension's, or a file.
+static bool is_readable_document(ViewImplementation const& view)
+{
+    return view.url().scheme().is_one_of("http"sv, "https"sv);
 }
 
 NonnullOwnPtr<PageMirror> PageMirror::create(ViewImplementation& view)
@@ -550,7 +580,28 @@ PageMirror::PageMirror(ViewImplementation& view)
 
 PageMirror::~PageMirror()
 {
-    finish_refresh(Error::from_string_literal("The MCP server stopped"));
+    // NB: Whoever waits for a tree holds a weak pointer, which must already say that the mirror is gone when it is
+    //     told so.
+    revoke_weak_ptrs();
+    finish_refresh(Error::from_string_literal("The tab is closed"));
+}
+
+void PageMirror::forget_tree()
+{
+    if (m_tree->is_empty() && !m_tree_document.has_value())
+        return;
+    m_tree = make<AccessibilityTreeManager>();
+    m_tree_document.clear();
+    did_change();
+}
+
+bool PageMirror::has_tree() const
+{
+    if (m_tree->is_empty())
+        return false;
+    // A tree is of one document. Once the tab shows another, what is held says nothing of what the tab shows.
+    auto view = ViewImplementation::find_view_by_id(m_view_id);
+    return view.has_value() && is_readable_document(*view) && m_tree_document == document_of(*view);
 }
 
 void PageMirror::refresh(OnRefreshed on_refreshed)
@@ -558,6 +609,11 @@ void PageMirror::refresh(OnRefreshed on_refreshed)
     auto view = ViewImplementation::find_view_by_id(m_view_id);
     if (!view.has_value()) {
         on_refreshed(Error::from_string_literal("The tab is closed"));
+        return;
+    }
+    if (!is_readable_document(*view)) {
+        forget_tree();
+        on_refreshed(Error::from_string_literal("The tab shows a page that agents cannot read"));
         return;
     }
 
@@ -571,6 +627,7 @@ void PageMirror::refresh(OnRefreshed on_refreshed)
         });
     }
     m_refresh_timeout->restart();
+    m_refresh_document = document_of(*view);
     view->request_accessibility_tree();
 }
 
@@ -578,6 +635,7 @@ void PageMirror::finish_refresh(ErrorOr<void> result)
 {
     if (m_refresh_timeout)
         m_refresh_timeout->stop();
+    m_refresh_document.clear();
     auto waiters = move(m_refresh_waiters);
     for (auto& waiter : waiters) {
         if (result.is_error())
@@ -596,33 +654,73 @@ void PageMirror::did_change()
 
 void PageMirror::did_receive_tree(u64 sequence, EncodedAccessibilityTree const& tree)
 {
+    auto view = ViewImplementation::find_view_by_id(m_view_id);
+    if (!view.has_value() || !is_readable_document(*view)) {
+        // NB: The UI asks for trees of every page for its own use. Those of pages that agents cannot read are not kept.
+        forget_tree();
+        if (!m_refresh_waiters.is_empty())
+            finish_refresh(Error::from_string_literal("The tab now shows a page that agents cannot read"));
+        return;
+    }
+
+    auto document = document_of(*view);
+    if (!m_refresh_waiters.is_empty() && m_refresh_document != document) {
+        // The tab went to another document while its tree was on the way. This tree may be of either, so the new
+        // document is asked for its own.
+        forget_tree();
+        m_refresh_document = document;
+        view->request_accessibility_tree();
+        return;
+    }
+
     auto nodes = tree.decode();
     if (nodes.is_error()) {
+        forget_tree();
         finish_refresh(nodes.release_error());
         return;
     }
     m_tree->update_tree(nodes.release_value(), sequence);
+    m_tree_document = document;
     did_change();
     finish_refresh({});
 }
 
 void PageMirror::did_receive_delta(u64 base_sequence, u64 sequence, EncodedAccessibilityTreeDelta const& encoded_delta)
 {
+    auto view = ViewImplementation::find_view_by_id(m_view_id);
+    if (!view.has_value() || !is_readable_document(*view) || m_tree_document != document_of(*view)) {
+        forget_tree();
+        return;
+    }
+
     auto delta = encoded_delta.decode();
     if (delta.is_error() || !m_tree->apply_delta(delta.value(), base_sequence, sequence).has_value()) {
         // A change to a tree the mirror does not hold: Start over from the whole tree, unless it is on its way.
-        if (m_refresh_waiters.is_empty()) {
-            if (auto view = ViewImplementation::find_view_by_id(m_view_id); view.has_value())
-                view->request_accessibility_tree();
-        }
+        forget_tree();
+        if (m_refresh_waiters.is_empty())
+            view->request_accessibility_tree();
         return;
     }
     did_change();
 }
 
+// NB: The same number names another node in another process. So each process the tab has had a document in gets a
+//     range of ref numbers of its own, and a ref from before a change of process names no node of the new one.
 String PageMirror::ref_for(i64 node_id) const
 {
-    return ref_for_node(*m_tree, node_id);
+    auto prefix = node_id & node_id_prefix_mask;
+    auto number = node_id & ~node_id_prefix_mask;
+    if (number >= ref_numbers_per_process)
+        return MUST(String::formatted("e{}", node_id));
+    auto index = m_ref_prefixes.find_first_index(prefix);
+    if (!index.has_value()) {
+        // NB: Whole node IDs start above the ranges of this many processes, so a ref stays unambiguous.
+        if (m_ref_prefixes.size() >= most_processes_with_short_refs)
+            return MUST(String::formatted("e{}", node_id));
+        m_ref_prefixes.append(prefix);
+        index = m_ref_prefixes.size() - 1;
+    }
+    return MUST(String::formatted("e{}", static_cast<i64>(*index) * ref_numbers_per_process + number));
 }
 
 Optional<i64> PageMirror::node_id_for_ref(StringView ref) const
@@ -635,9 +733,14 @@ Optional<i64> PageMirror::node_id_for_ref(StringView ref) const
     auto number = ref.substring_view(1).to_number<i64>();
     if (!number.has_value() || *number < 0)
         return {};
-    if (*number <= NumericLimits<u32>::max() && !m_tree->is_empty())
-        return (m_tree->root_id() & node_id_prefix_mask) | *number;
-    return number;
+    // No ref was printed for the document that the tab shows now, so the ref is of a document that is gone.
+    if (!m_tree_document.has_value() || m_refs_document != m_tree_document)
+        return id_of_no_node;
+    auto index = static_cast<size_t>(*number / ref_numbers_per_process);
+    // A number past every range is a whole node ID, or names nothing.
+    if (index >= m_ref_prefixes.size())
+        return number;
+    return m_ref_prefixes[index] | (*number % ref_numbers_per_process);
 }
 
 String PageMirror::stale_ref_message(StringView ref)
@@ -645,10 +748,18 @@ String PageMirror::stale_ref_message(StringView ref)
     return MUST(String::formatted("stale ref {}: element is gone, call page_read", ref));
 }
 
+// NB: A URL can carry a user name and a password, which no agent needs, and a fragment, which can carry a token.
+static String url_for_agents(URL::URL url)
+{
+    url.set_username(""sv);
+    url.set_password(""sv);
+    return neutralize_markers(url.serialize(URL::ExcludeFragment::Yes));
+}
+
 String PageMirror::tab_line(ViewImplementation const& view)
 {
     auto title = collapse_whitespace(view.title().to_utf8(), longest_name_in_code_points);
-    return MUST(String::formatted("t{} {} {}", view.view_id(), quoted(title), view.url().serialize()));
+    return MUST(String::formatted("t{} {} {}", view.view_id(), quoted(title), url_for_agents(view.url())));
 }
 
 String PageMirror::header_line() const
@@ -666,7 +777,7 @@ String PageMirror::page_content_opening_line() const
     return MUST(String::formatted("<page-content origin=\"{}\">", origin));
 }
 
-ErrorOr<Vector<SnapshotLine>, SnapshotError> PageMirror::snapshot_lines(SnapshotOptions const& options) const
+ErrorOr<Vector<SnapshotLine>, SnapshotError> PageMirror::snapshot_lines(SnapshotOptions const& options, bool* was_cut) const
 {
     auto view = ViewImplementation::find_view_by_id(m_view_id);
     if (!view.has_value())
@@ -677,19 +788,27 @@ ErrorOr<Vector<SnapshotLine>, SnapshotError> PageMirror::snapshot_lines(Snapshot
     auto start_id = m_tree->root_id();
     if (options.scope.has_value()) {
         if (!m_tree->node(*options.scope))
-            return SnapshotError { stale_ref_message(ref_for(*options.scope)) };
+            return SnapshotError { stale_ref_message(*options.scope == id_of_no_node ? "of an earlier page"_string : ref_for(*options.scope)) };
         start_id = *options.scope;
     }
+    // The refs printed from here on are of the document held.
+    m_refs_document = m_tree_document;
 
-    Renderer renderer { *m_tree, options, options.region == SnapshotOptions::Region::Viewport ? viewport_of(*view) : Optional<Gfx::IntRect> {}, view->url() };
-    return renderer.render(start_id);
+    Renderer renderer { *this, options, options.region == SnapshotOptions::Region::Viewport ? viewport_of(*view) : Optional<Gfx::IntRect> {}, view->url() };
+    auto lines = renderer.render(start_id);
+    if (was_cut)
+        *was_cut = renderer.ran_out_of_budget();
+    return lines;
 }
 
 ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& options) const
 {
-    auto lines = TRY(snapshot_lines(options));
+    auto was_cut = false;
+    auto lines = TRY(snapshot_lines(options, &was_cut));
 
     Vector<String> notes;
+    if (was_cut)
+        notes.append("--- the page is too large to read whole, so the end is missing: page_read with scope=\"<ref of a part>\", or page_find ---"_string);
     if (options.region == SnapshotOptions::Region::Viewport) {
         auto whole_page_options = options;
         whole_page_options.region = SnapshotOptions::Region::Page;
@@ -730,10 +849,13 @@ ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& 
 String PageMirror::find_text(StringView query, Optional<StringView> role, size_t max_results) const
 {
     auto view = ViewImplementation::find_view_by_id(m_view_id);
+    if (!has_tree())
+        return "the page has no content to read yet: call page_find again"_string;
+    m_refs_document = m_tree_document;
     SnapshotOptions options;
     options.mode = SnapshotOptions::Mode::Full;
     options.region = SnapshotOptions::Region::Page;
-    Renderer renderer { *m_tree, options, {}, view.has_value() ? Optional<URL::URL> { view->url() } : Optional<URL::URL> {} };
+    Renderer renderer { *this, options, {}, view.has_value() ? Optional<URL::URL> { view->url() } : Optional<URL::URL> {} };
 
     struct Match {
         String line;

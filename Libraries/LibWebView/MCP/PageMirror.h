@@ -15,6 +15,7 @@
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <LibCore/Forward.h>
+#include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebCommon/WebView/AccessibilityNodeData.h>
 #include <LibWebView/AccessibilityTreeManager.h>
 #include <LibWebView/Forward.h>
@@ -77,14 +78,17 @@ public:
     using OnRefreshed = Function<void(ErrorOr<void>)>;
     void refresh(OnRefreshed);
 
-    bool has_tree() const { return !m_tree->is_empty(); }
+    // Whether a tree of the document that the tab shows now is held. A tree is of one document: the mirror drops it
+    // when the tab shows another, and keeps none of a page that agents cannot read.
+    bool has_tree() const;
     AccessibilityTreeManager const& tree() const { return *m_tree; }
     // When the tree held last changed, for a caller that waits for the page to settle.
     MonotonicTime last_change_time() const { return m_last_change_time; }
     Function<void()> on_change;
 
     // The lines of a snapshot, without the header and the wrapper.
-    ErrorOr<Vector<SnapshotLine>, SnapshotError> snapshot_lines(SnapshotOptions const&) const;
+    // A page too large to render whole gives the lines up to a limit, and says so in `was_cut`.
+    ErrorOr<Vector<SnapshotLine>, SnapshotError> snapshot_lines(SnapshotOptions const&, bool* was_cut = nullptr) const;
     // The whole answer of page_read: the header, what was cut, and the lines between the markers of untrusted content.
     ErrorOr<String, SnapshotError> snapshot_text(SnapshotOptions const&) const;
     // The whole answer of page_find.
@@ -97,10 +101,14 @@ public:
     String page_content_opening_line() const;
     static StringView page_content_closing_line() { return "</page-content>"sv; }
 
-    // A ref such as "e12" names a node of the tree held. Refs are short forms of node IDs, so they are read against
-    // the tree that printed them.
+    // A ref such as "e12" names a node of a document this mirror has printed. Refs are short forms of node IDs. Each
+    // process the tab has had a document in has a range of refs of its own, so a ref never names a node of a
+    // document other than the one it was printed for.
+    // NB: Two documents can give the same number to different nodes. So a ref is good only while the tab shows the
+    //     document that refs were last printed for: until then, node_id_for_ref() answers with an ID that no tree has.
     String ref_for(i64 node_id) const;
     Optional<i64> node_id_for_ref(StringView) const;
+    static constexpr i64 id_of_no_node = -1;
     static String stale_ref_message(StringView ref);
 
 private:
@@ -110,12 +118,20 @@ private:
     void did_receive_delta(u64 base_sequence, u64 sequence, EncodedAccessibilityTreeDelta const&);
     void finish_refresh(ErrorOr<void>);
     void did_change();
+    void forget_tree();
 
     u64 m_view_id { 0 };
     NonnullOwnPtr<AccessibilityTreeManager> m_tree;
     MonotonicTime m_last_change_time;
     Vector<OnRefreshed> m_refresh_waiters;
     RefPtr<Core::Timer> m_refresh_timeout;
+    // The document the tree held is of, and the one that a refresh under way asked.
+    Optional<Web::HTML::CrossProcessId> m_tree_document;
+    Optional<Web::HTML::CrossProcessId> m_refresh_document;
+    // The processes that refs have been printed for, in the order of their ranges.
+    mutable Vector<i64> m_ref_prefixes;
+    // The document that refs were printed for last. A ref means a node of that document alone.
+    mutable Optional<Web::HTML::CrossProcessId> m_refs_document;
 };
 
 }

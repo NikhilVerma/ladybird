@@ -678,7 +678,7 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
     });
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Optional,
-        .help_string = "Enable the MCP server for AI agents, on a Unix socket",
+        .help_string = "Enable the MCP server for AI agents, on a Unix socket, whatever the settings say",
         .long_name = "mcp",
         .value_name = "socket-path",
         .accept_value = [&](StringView value) {
@@ -686,7 +686,16 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
             return true;
         },
     });
-    args_parser.add_option(mcp_allowed_tiers, "What MCP clients may do: a list of read, navigate, interact, evaluate (default: read)", "mcp-allow", 0, "tier,...");
+    args_parser.add_option(Core::ArgsParser::Option {
+        .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
+        .help_string = "What MCP clients may do, in place of the settings: a list of read, navigate, interact, evaluate",
+        .long_name = "mcp-allow",
+        .value_name = "tier,...",
+        .accept_value = [&](StringView value) {
+            mcp_allowed_tiers = ByteString { value };
+            return true;
+        },
+    });
 
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
@@ -3333,12 +3342,11 @@ ErrorOr<void> Application::launch_services()
                 warnln("Unable to launch devtools server: {}", result.error());
         });
     }
-    if (m_browser_options.mcp_socket_path.has_value()) {
-        Core::deferred_invoke([this]() {
-            if (auto result = MCP::Server::launch(*m_browser_options.mcp_socket_path, m_browser_options.mcp_allowed_tiers); result.is_error())
-                warnln("Unable to launch the MCP server: {}", result.error());
-        });
-    }
+    // The MCP server runs when the settings or --mcp say so. It is started once the application is initialized.
+    Core::deferred_invoke([this]() {
+        if (auto result = MCP::Server::follow_settings(m_browser_options.mcp_socket_path, m_browser_options.mcp_allowed_tiers); result.is_error())
+            warnln("Unable to launch the MCP server: {}", result.error());
+    });
 
     return {};
 }

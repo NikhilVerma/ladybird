@@ -48,16 +48,27 @@ class Session : public Weakable<Session> {
 public:
     explicit Session(Server& server)
         : m_server(server)
+        , m_id(next_id())
     {
     }
 
     Server& server() { return m_server; }
+    Server const& server() const { return m_server; }
+    // Tells the clients apart: what one client opened, another may not close.
+    u64 id() const { return m_id; }
 
     // The tab the client used last, which a call without `tab` means.
     Optional<u64> last_tab;
 
 private:
+    static u64 next_id()
+    {
+        static u64 id = 0;
+        return ++id;
+    }
+
     Server& m_server;
+    u64 m_id { 0 };
 };
 
 struct Tool {
@@ -84,8 +95,9 @@ void append_privileged_tools(Vector<Tool>&);
 // What tools share.
 
 String tab_id(ViewImplementation const&);
-// Whether an agent may know of the tab at all: A tab that shows an internal page (about:, settings, an extension's
-// page, a file) is neither listed, read, nor acted on, unless the agent opened the tab itself.
+// Whether an agent may know of the tab at all: only a tab that shows a website (http or https) in a window that is
+// not private is listed, read, or acted on, whoever opened the tab. A page of the browser, an extension's page and a
+// file are none of an agent's business.
 bool is_tab_visible_to_agents(Server&, ViewImplementation const&);
 // The tab that a call means: the one its `tab` argument names, else the one the client used last, else the active one.
 // Answers the call with an error and returns nothing when there is no such tab, or the agent may not use it.

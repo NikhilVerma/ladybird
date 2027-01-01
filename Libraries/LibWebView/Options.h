@@ -130,9 +130,10 @@ struct BrowserOptions {
     Optional<ByteString> webdriver_browser_endpoint {};
     Optional<DNSSettings> dns_settings {};
     Optional<u16> devtools_port;
-    // Set when the MCP server is on. An empty path means the default socket.
+    // Each of these, when given, decides in place of the settings: whether the MCP server runs (an empty path means
+    // the default socket), and what its clients may do.
     Optional<ByteString> mcp_socket_path {};
-    ByteString mcp_allowed_tiers {};
+    Optional<ByteString> mcp_allowed_tiers {};
     EnableContentBlocker enable_content_blocker { EnableContentBlocker::Yes };
     DisableSandbox disable_sandbox { DisableSandbox::No };
     DisableZygote disable_zygote { DisableZygote::No };
