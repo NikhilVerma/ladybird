@@ -175,11 +175,11 @@ def test(args, origin, pages):
         assert script("window.runs += 1") == "2"
         print("PASS: A script runs exactly once")
 
-        # A ref says nothing of the page that takes its page's place, and no time means no waiting.
+        # A ref cannot identify a node on a replacement page. A zero timeout skips the wait.
         started = time.monotonic()
         client.text("wait_for", text="Never present", timeout_ms=0, expect_error=True)
         assert time.monotonic() - started < 2
-        # An element that is scrolled out of the viewport is in the page, and not visible.
+        # Scrolling an element out of the viewport hides it from view but leaves it in the page.
         client.text("evaluate", code="document.body.style.paddingBottom = '5000px'; scrollTo(0, 4000); 1")
         client.text("wait_for", ref=field, state="hidden", timeout_ms=3000)
         client.text("wait_for", ref=field, state="visible", timeout_ms=300, expect_error=True)
@@ -190,7 +190,7 @@ def test(args, origin, pages):
         assert "another page" in error, error
         print("PASS: Waits follow the document and the viewport")
 
-        # The steps after one that sends the tab elsewhere are not run.
+        # The browser skips the remaining steps after a step navigates away.
         guards = navigate("guards")
         result = act(
             [{"type": "click", "ref": ref(guards, "Leave")}, {"type": "type", "text": "secret"}, {"type": "press", "key": "Enter"}],
@@ -200,7 +200,8 @@ def test(args, origin, pages):
         assert script("document.body.textContent.includes('secret')") == "false"
         print("PASS: A batch stops when the tab goes elsewhere")
 
-        # The error page of a load that failed is no website, but the tab can be sent somewhere else.
+        # A failed load leaves the tab on a browser error page outside any website. The agent can still navigate
+        # elsewhere.
         refused = "http://127.0.0.1:1/"
         error = client.text("navigate", url=refused, expect_error=True)
         assert error.startswith(f"could not load {refused}"), error

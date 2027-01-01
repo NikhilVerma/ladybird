@@ -139,8 +139,8 @@ static bool has_actionable_role(AccessibilityNodeData const& node)
     return is_one_of(node.role, roles);
 }
 
-// Some sites put the label of a control into the page twice, once hidden to hold the control's width, and the name
-// then reads "IssuesIssues (907)". The copy in front is dropped.
+// Some sites hide a duplicate label to preserve the width of a control. The mirror removes the leading copy from
+// names such as "IssuesIssues (907)".
 static StringView without_doubled_start(StringView name)
 {
     if (name.length() < 6 || !is_ascii_upper_alpha(name[0]))
@@ -293,8 +293,8 @@ public:
     String line_for(AccessibilityNodeData const& node, String const& name, bool always_with_ref)
     {
         StringBuilder builder;
-        // NB: A field for a password, a date or a time has no role of its own, and neither has an element that the page
-        //     made editable. Each is a field that takes text.
+        // NB: Password, date, and time fields lack distinct roles, as do elements that the page makes editable. The
+        //     mirror treats each as a text field.
         if ((node.is_password || node.is_editable) && is_wrapper_role(node))
             builder.append("textbox"sv);
         else if (node.role.is_empty())
@@ -305,8 +305,8 @@ public:
             builder.appendff(" {}", quoted(name));
         if (always_with_ref || has_ref(node))
             builder.appendff(" [{}]", m_mirror.ref_for(node.id));
-        // A control without a name is told apart by the text around it: the label of a checkbox in a list row, or
-        // the title next to an icon link.
+        // Nearby text helps agents distinguish unnamed controls. Examples include a checkbox label in a list row and
+        // a title beside an icon link.
         // NB: The full mode prints that text itself.
         if (name.is_empty() && m_options.mode == SnapshotOptions::Mode::Interactive && is_actionable(node)) {
             if (auto nearby = nearby_text(node); !nearby.is_empty())
@@ -315,14 +315,14 @@ public:
 
         auto const& details = *node.details;
         if (node.is_password) {
-            // NB: The value of a password field is never printed, not even its length.
+            // NB: The mirror never prints a password or its length.
             builder.append(" password"sv);
         } else if (!details.value.is_empty() && (!is_wrapper_role(node) || node.is_editable)) {
             builder.appendff(" value={}", quoted(collapse_whitespace(details.value, longest_name_in_code_points)));
         } else if (details.value_numeric.has_value()) {
             builder.appendff(" value={}", *details.value_numeric);
         } else if (is_select(node)) {
-            // A select without a value of its own shows the option that is chosen.
+            // A select without its own value shows the selected option.
             if (auto const* option = selected_option(node); option && !option->name.is_empty())
                 builder.appendff(" value={}", quoted(collapse_whitespace(option->name, longest_name_from_content_in_code_points)));
         }
@@ -378,7 +378,7 @@ public:
         if (node.is_focused)
             builder.append(" focused"sv);
 
-        // A link without a name is told apart by where it goes.
+        // The destination distinguishes an unnamed link.
         if ((m_options.urls || (name.is_empty() && node.role == "link"sv)) && !details.url.is_empty()) {
             if (auto target = short_link_target(details.url); !target.is_empty())
                 builder.appendff(" -> {}", target);
@@ -527,8 +527,8 @@ private:
         }
 
         auto print = prints(*node);
-        // A bare element that a page listens for clicks on, with nothing in it and nothing beside it to tell what it
-        // is for, is no line: an agent has nothing to choose it by.
+        // The mirror skips empty elements with click listeners when nearby content gives no clue to their purpose. An
+        // agent would have no way to choose them.
         if (print && is_wrapper_role(*node) && node->name.is_empty() && !node->is_editable && !node->is_password && node->heading_level == 0
             && !is_landmark(*node) && !is_dialog(*node) && !is_announcement(*node) && !has_content(*node) && nearby_text(*node).is_empty())
             print = false;
@@ -769,8 +769,8 @@ private:
             else
                 builder.append(url->origin().serialize());
         }
-        // NB: The query is left out to keep lines short. A link whose path then says nothing, since it is the site's
-        //     root or the page itself, has a target that the line cannot tell, so it tells none.
+        // NB: The mirror omits the query to keep lines short. If the remaining path points to the site root or the
+        //     current page, it cannot distinguish the target, so the mirror omits the target altogether.
         auto path = url->serialize_path();
         if (builder.is_empty() && (url->query().has_value() || url->fragment().has_value()) && (path == "/"sv || (m_page_url.has_value() && path == m_page_url->serialize_path())))
             return {};
@@ -821,8 +821,8 @@ Optional<Web::HTML::CrossProcessId> PageMirror::document_of(ViewImplementation c
 }
 
 // NB: Agents read websites, and nothing else the browser shows: not its own pages, an extension's, or a file.
-// NB: The URL of a tab is that of its history entry, which a page of the browser can have too: the error page of a
-//     load that failed, and the PDF viewer. So the document itself is asked as well.
+// NB: The tab URL comes from its history entry. Browser pages such as load error pages and the PDF viewer can share
+//     that URL, so the mirror also checks the document itself.
 bool PageMirror::shows_a_website(ViewImplementation const& view)
 {
     if (!view.has_traversable())
@@ -852,9 +852,9 @@ static bool is_readable_document(ViewImplementation const& view)
     return PageMirror::shows_a_website(view);
 }
 
-// NB: A view has one callback for each message, and a callback that wraps another cannot be taken out again. So each
-//     view gets one pair of wrappers for as long as it lives, and they find the mirror that the view has now: a
-//     server that stops and starts again makes new mirrors, and must not wrap the wrappers once more.
+// NB: A view has one callback per message and cannot remove a wrapper once it wraps a callback. Each view keeps one
+//     pair of wrappers for its lifetime. They look up the current mirror because a server restart creates new mirrors
+//     and must avoid wrapping the callbacks again.
 static HashMap<u64, WeakPtr<PageMirror>>& mirrors_by_view()
 {
     static NeverDestroyed<HashMap<u64, WeakPtr<PageMirror>>> mirrors;
@@ -895,8 +895,8 @@ PageMirror::PageMirror(ViewImplementation& view)
 
 PageMirror::~PageMirror()
 {
-    // NB: Whoever waits for a tree holds a weak pointer, which must already say that the mirror is gone when it is
-    //     told so.
+    // NB: Callers waiting for a tree hold weak pointers. Those pointers must already report that the mirror is gone
+    //     when the callers receive the notification.
     revoke_weak_ptrs();
     finish_refresh(Error::from_string_literal("The tab is closed"));
 }
@@ -914,7 +914,8 @@ bool PageMirror::has_tree() const
 {
     if (m_tree->is_empty())
         return false;
-    // A tree is of one document. Once the tab shows another, what is held says nothing of what the tab shows.
+    // Each tree describes one document. After navigation to another document, the old tree no longer describes the
+    // tab.
     auto view = ViewImplementation::find_view_by_id(m_view_id);
     return view.has_value() && is_readable_document(*view) && m_tree_document == document_of(*view);
 }
@@ -971,7 +972,8 @@ void PageMirror::did_receive_tree(u64 sequence, EncodedAccessibilityTree const& 
 {
     auto view = ViewImplementation::find_view_by_id(m_view_id);
     if (!view.has_value() || !is_readable_document(*view)) {
-        // NB: The UI asks for trees of every page for its own use. Those of pages that agents cannot read are not kept.
+        // NB: The UI requests trees for every page for its own use. The mirror discards trees for pages that agents
+        //     cannot read.
         forget_tree();
         if (!m_refresh_waiters.is_empty())
             finish_refresh(Error::from_string_literal("The tab now shows a page that agents cannot read"));
@@ -980,8 +982,8 @@ void PageMirror::did_receive_tree(u64 sequence, EncodedAccessibilityTree const& 
 
     auto document = document_of(*view);
     if (!m_refresh_waiters.is_empty() && m_refresh_document != document) {
-        // The tab went to another document while its tree was on the way. This tree may be of either, so the new
-        // document is asked for its own.
+        // The tab changed documents during the request. The response could describe either document, so the mirror
+        // asks the new document for its tree.
         forget_tree();
         m_refresh_document = document;
         view->request_accessibility_tree();
@@ -1008,7 +1010,7 @@ void PageMirror::did_receive_delta(u64 base_sequence, u64 sequence, EncodedAcces
         return;
     }
 
-    // NB: A change that cannot be applied is still a sign that the page changes.
+    // NB: Even an update the mirror cannot apply signals a change to the page.
     m_last_page_change_time = MonotonicTime::now();
     auto delta = encoded_delta.decode();
     if (delta.is_error() || !m_tree->apply_delta(delta.value(), base_sequence, sequence).has_value()) {
@@ -1021,9 +1023,9 @@ void PageMirror::did_receive_delta(u64 base_sequence, u64 sequence, EncodedAcces
     did_change();
 }
 
-// NB: A ref is a small number that the mirror gives a node the first time it prints the node, so that refs stay
-//     short whatever the page and however many pages the tab has shown. The numbers go on from one document to the
-//     next and are never given twice, so a ref of an earlier document names nothing in a later one.
+// NB: The mirror assigns a small number to each node when it first prints that node. Refs stay short regardless of
+//     the page or how many pages the tab has shown. The mirror continues numbering across documents without reusing
+//     numbers, so an old ref cannot identify a node in a later document.
 String PageMirror::ref_for(i64 node_id) const
 {
     if (auto number = m_ref_of_node.get(node_id); number.has_value())
@@ -1043,7 +1045,7 @@ void PageMirror::forget_refs() const
     m_ref_of_node.clear();
 }
 
-// The refs printed from here on are of the document held. Those of another document are gone.
+// The mirror now prints refs for the current document and discards refs from other documents.
 void PageMirror::will_print_refs() const
 {
     if (m_refs_document != m_tree_document)
@@ -1061,7 +1063,7 @@ Optional<i64> PageMirror::node_id_for_ref(StringView ref) const
     auto number = ref.substring_view(1).to_number<u64>();
     if (!number.has_value())
         return {};
-    // No ref was printed for the document that the tab shows now, so the ref is of a document that is gone.
+    // The mirror has yet to print a ref for the current document, so this ref belongs to a previous document.
     if (!m_tree_document.has_value() || m_refs_document != m_tree_document)
         return id_of_no_node;
     if (*number < m_first_ref || *number - m_first_ref >= m_node_of_ref.size())
@@ -1187,8 +1189,8 @@ ErrorOr<String, SnapshotError> PageMirror::snapshot_text(SnapshotOptions const& 
         }
     }
 
-    // An outline of the controls says next to nothing of a page that has next to none, such as a page of plain text
-    // or of JSON. The text of the page then goes with it.
+    // The mirror includes page text when a page has too few controls for a useful outline. Plain text and JSON pages
+    // often need this fallback.
     if (options.mode == SnapshotOptions::Mode::Interactive && lines.size() <= most_lines_of_a_thin_outline) {
         auto text_options = options;
         text_options.mode = SnapshotOptions::Mode::Text;

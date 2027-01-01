@@ -232,7 +232,7 @@ TEST_CASE(mcp_server_follows_the_settings_while_the_browser_runs)
     EXPECT(client.call("cookies"sv, R"({"action":"list"})"sv).contains("does not allow agents to read cookies"sv));
     settings.set_mcp_rule("mcpWriteCookies"sv, false);
 
-    // Back to "read only", everything that acts is gone at once, and it is back with "control".
+    // Switching back to "read only" immediately removes all action tools. Switching to "control" restores them.
     settings.set_mcp_rule("mcpAccessLevel"sv, "readOnly"sv);
     EXPECT_EQ(client.tools(), "tabs_list,page_read,page_find,screenshot"sv);
     EXPECT(client.call("act"sv, R"({"steps":[{"type":"press","key":"a"}]})"sv).starts_with("permission denied"sv));

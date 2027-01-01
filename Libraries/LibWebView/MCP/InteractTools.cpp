@@ -68,7 +68,7 @@ constexpr size_t longest_ref_in_bytes = 32;
 constexpr double largest_coordinate = 100000;
 constexpr size_t most_option_labels_listed = 40;
 
-// Runs the callback once, after the delay. The timer keeps itself alive until then.
+// The timer keeps itself alive until it runs the callback once after the delay.
 void run_after(AK::Duration delay, Function<void()> callback)
 {
     auto timer = Core::Timer::create_single_shot(delay, nullptr);
@@ -547,8 +547,8 @@ HashTable<u64> tab_ids()
     return ids;
 }
 
-// The lines of the second snapshot that the first does not have, and the lines it no longer has, in the order of the
-// page. Returns nothing when more than half of the lines differ, since the whole page then reads better.
+// The comparison lists the lines the second snapshot adds or removes in page order. It returns no result when more
+// than half the lines differ because the full page is easier to read.
 Optional<Vector<String>> diff_lines(Vector<String> const& before, Vector<String> const& after)
 {
     auto rows = before.size();
@@ -805,9 +805,9 @@ private:
         return m_load_started || PageMirror::document_of(view) != m_document;
     }
 
-    // Whether the step may send input to the page now. Every step asks right before it sends anything, however long
-    // it waited before: the user can take the grant back, the tab can go to another page or to a page that agents may
-    // not use, and a dialog can open, all while a call runs. Ends the step, or the call, when it may not.
+    // Each step checks permission immediately before sending input, regardless of how long it waited. During a call,
+    // the user can revoke access, the tab can navigate to another page (including one that blocks agents), or a
+    // dialog can open. A failed check ends the step or the call.
     bool may_send()
     {
         if (m_finishing)
@@ -838,7 +838,7 @@ private:
         return true;
     }
 
-    // Fetches a fresh tree, then goes on. Ends the step when there is no page left to go on with.
+    // The step fetches a fresh tree before continuing. It ends if the page has disappeared.
     void refresh_then(Function<void()> callback, OnDialog on_dialog)
     {
         auto view = this->view();
@@ -874,7 +874,7 @@ private:
         });
     }
 
-    // Goes on once the page has taken the input that the step sent.
+    // The step resumes once the page accepts its input.
     void wait_for_input_then(MonotonicTime started_at, Function<void()> callback)
     {
         auto view = ViewImplementation::find_view_by_id(m_view_id);
@@ -927,7 +927,7 @@ private:
         complete_with_error(move(reason));
     }
 
-    // Fails the step for a reason that says nothing of the page: what the call got wrong, or what the browser did.
+    // The step reports a problem with the call or browser behavior without revealing anything about the page.
     void step_failed_plainly(String reason)
     {
         if (m_finishing)
@@ -942,7 +942,8 @@ private:
         settle();
     }
 
-    // Fails the step for a reason that says what the page is like: the state of an element, its role, what covers it.
+    // The step reports a failure that reveals page details such as the state of an element, its role, or what covers
+    // it.
     void step_failed(String reason)
     {
         if (!may_read(m_session.ptr()))
@@ -950,8 +951,8 @@ private:
         step_failed_plainly(move(reason));
     }
 
-    // NB: The steps of a call are written for one page. What comes after a step that sent the tab elsewhere would go
-    //     to a page that the agent has not read, so it is not run.
+    // NB: The agent plans each call for one page. If a step navigates away, the browser skips the remaining steps
+    //     because they would target a page the agent has not read.
     void stop_after_navigation()
     {
         if (m_finishing)
@@ -962,7 +963,7 @@ private:
         settle();
     }
 
-    // The node of the step's ref in the tree held now, which the step acts on. Fails the step when there is none.
+    // The step acts on the node its ref identifies in the current tree. If the node is missing, the step fails.
     AccessibilityNodeData const* target_node()
     {
         auto* mirror = this->mirror();
@@ -980,8 +981,8 @@ private:
             step_failed_plainly(MUST(String::formatted("\"{}\" is not a ref: refs look like e12 and come from page_read", *ref)));
             return nullptr;
         }
-        // NB: The ref is printed as the client gave it: it may be of a document that is gone.
-        // NB: Only a tree of the document that the tab shows now is looked in.
+        // NB: The message repeats the original client ref because its document may have disappeared.
+        // NB: The lookup searches only the tree for the current document.
         auto const* node = *node_id == PageMirror::id_of_no_node || !mirror->has_tree() ? nullptr : mirror->tree().node(*node_id);
         if (!node) {
             step_failed_plainly(PageMirror::stale_ref_message(*ref));
@@ -1020,8 +1021,8 @@ private:
         return false;
     }
 
-    // Asks the page what a mouse at the point would hit, as it would for the click itself, then calls back with the
-    // node. Fails the step when the page does not say: input is never sent to a point that no one vouches for.
+    // The step asks the page to hit-test the point just as it would for a click. The callback receives the node. If
+    // the page cannot confirm the target, the step fails without sending input.
     void hit_test_then(Gfx::IntPoint point, Function<void(i64)> callback)
     {
         if (!may_send())
@@ -1058,8 +1059,9 @@ private:
         });
     }
 
-    // Brings the step's node into view, then calls back with the point to aim the mouse at: the centre of the part
-    // of the node that the viewport shows. Fails the step unless the page says that the node is what is at that point.
+    // The step scrolls its node into view and targets the center of the portion inside the viewport. The callback
+    // receives that point only if the page confirms that the mouse would hit the node there. Otherwise the step
+    // fails.
     void aim_at_target(Function<void(Gfx::IntPoint)> callback)
     {
         auto const* node = target_node();
@@ -1390,7 +1392,7 @@ private:
                 chosen = by_label.first();
 
             if (!chosen.has_value() || chosen->disabled) {
-                // Closes the menu as a user who chooses nothing does.
+                // The step closes the menu as a user would when dismissing it without a selection.
                 close_select_menu(*view, {});
                 if (chosen.has_value())
                     return step_failed(MUST(String::formatted("the option {} is disabled", quoted(wanted))));
@@ -1436,8 +1438,8 @@ private:
         });
     }
 
-    // Waits until the page is quiet: a navigation that the steps started has finished, else the tree has not changed
-    // for a while.
+    // If the steps started a navigation, the call waits for it to finish. Otherwise it waits for the tree to remain
+    // unchanged for a while.
     void settle()
     {
         if (m_finishing)
@@ -1495,7 +1497,7 @@ private:
             auto* mirror = self->mirror();
             if (!view.has_value() || !mirror)
                 return self->complete({});
-            // NB: A dialog can open while the page is asked for its tree, and the page then answers nothing.
+            // NB: If a dialog opens during a tree request, the page gives no answer.
             if (open_dialog(*view).has_value())
                 return self->complete({});
             // NB: An old tree is not the page as it is now, and may be of another document.
@@ -1598,9 +1600,9 @@ private:
             on_complete(ToolResult::error(move(message)));
     }
 
-    // NB: The view holds the listener, and the listener holds this call. So the listener goes when the call ends,
-    //     whatever the tab shows by then and whether or not the client is still there: the view is found by its ID
-    //     alone, not as a tab that agents may use.
+    // NB: The view holds the listener, which holds this call. The call must remove the listener when it ends, even if
+    //     the client has disconnected or the tab has changed pages. Cleanup finds the view by ID alone so agent
+    //     permissions cannot prevent removal.
     void detach()
     {
         if (auto view = ViewImplementation::find_view_by_id(m_view_id); view.has_value() && m_navigation_listener.has_value())
@@ -1690,7 +1692,7 @@ public:
 
     void start()
     {
-        // NB: The time is up when it is up, whether or not the page answers by then.
+        // NB: The deadline applies even if the page has yet to respond.
         run_after(timeout, [self = NonnullRefPtr { *this }] { self->time_is_up(); });
         check();
     }
@@ -2003,7 +2005,7 @@ String describe_value(DebuggerValue const& value)
     return "uninitialized"_string;
 }
 
-// One call of evaluate. The script runs once: whatever comes back, and whenever, it is never sent again.
+// Each evaluate call runs the script once. The call never resends it, regardless of the result or response time.
 class Evaluation : public RefCounted<Evaluation> {
 public:
     Evaluation(Session& session, ViewImplementation& view, String code, ToolCompletion on_complete)
@@ -2018,12 +2020,12 @@ public:
     void start()
     {
         run_after(evaluate_timeout, [self = NonnullRefPtr { *this }] {
-            // NB: The browser cannot stop a script. An answer that comes after this is dropped.
+            // NB: The browser cannot stop a script. The call discards any response that arrives after the timeout.
             self->finish(ToolResult::error(MUST(String::formatted("the script did not finish in {} seconds: it may still run. Its result will not be shown", evaluate_timeout.to_seconds()))));
         });
 
-        // NB: A page can forbid eval by its policy. Whether this one does is asked first, with a script that does
-        //     nothing, so that the script of the call is sent one way or the other, and only once.
+        // NB: The call first runs a script that does nothing to check whether page policy forbids eval. It uses the
+        //     result to choose how to send the requested script and sends it only once.
         send("(() => { try { return (0, eval)(\"1\") === 1 ? \"mcp-eval-allowed\" : \"mcp-eval-blocked\"; } catch (error) { return \"mcp-eval-blocked\"; } })()"_string, [](Evaluation& self, ErrorOr<DebuggerValue> result) {
             if (result.is_error())
                 return self.finish(ToolResult::error(MUST(String::formatted("the page did not take the script ({}), so it did not run", result.error()))));
@@ -2062,8 +2064,8 @@ private:
         if (!view->page().is_open())
             return finish(ToolResult::error("the tab has no page to run a script in: navigate it first"_string));
         view->js_console_input(move(script), [self = NonnullRefPtr { *this }, on_answer = move(on_answer)](ErrorOr<DebuggerValue> result) {
-            // NB: Every answer is checked against what holds now: the call can be over, the grant taken back, and
-            //     the tab on another page or one that agents may not use.
+            // NB: Each response requires a fresh check. The call may have ended, the user may have revoked access, or
+            //     the tab may now show a different page or one that agents cannot use.
             if (!self->view_to_run_in().has_value())
                 return;
             on_answer(*self, move(result));

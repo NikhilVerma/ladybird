@@ -22,8 +22,8 @@ static constexpr size_t longest_cookie_path_in_bytes = 1024;
 static constexpr size_t longest_cookie_value_shown_in_bytes = 2000;
 static constexpr size_t most_cookies_shown = 200;
 
-// NB: A cookie that scripts may not see, which is what HttpOnly asks for, is one that agents do not see either: it
-//     is not listed, not read, not replaced, and not deleted. Such cookies are most often the ones that hold a login.
+// NB: HttpOnly hides cookies from scripts. Agents cannot list, read, replace, or delete these cookies either. Sites
+//     often use these cookies to keep users signed in.
 static Vector<HTTP::Cookie::Cookie> cookies_for_agents(ViewImplementation& view, URL::URL const& url)
 {
     // NB: This is the lookup that WebDriver uses: the cookies that the browser would send to the URL, in the partition

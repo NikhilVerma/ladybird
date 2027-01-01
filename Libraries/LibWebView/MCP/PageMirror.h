@@ -26,7 +26,7 @@ namespace WebView::MCP {
 
 struct SnapshotOptions {
     enum class Mode : u8 {
-        // The nodes an agent can act on, with headings and landmarks as context.
+        // Agents can interact with these nodes. Headings and landmarks provide context.
         Interactive,
         // Every meaningful node, text included.
         Full,
@@ -118,11 +118,10 @@ public:
     static String url_for_agents(URL::URL);
     static StringView page_content_closing_line() { return "</page-content>"sv; }
 
-    // A ref such as "e12" names a node of a document this mirror has printed. The mirror numbers the nodes as it
-    // prints them, and gives no number twice, so a ref never names a node of a document other than the one it was
-    // printed for.
-    // NB: A ref is good only while the tab shows the document that refs were last printed for: until then,
-    //     node_id_for_ref() answers with an ID that no tree has.
+    // The mirror assigns each node a ref such as "e12" as it prints the document. It never reuses a number, so a ref
+    // cannot identify a node in another document.
+    // NB: Refs work only while the tab displays the document for which the mirror last printed refs. Otherwise
+    //     node_id_for_ref() returns an ID that no tree contains.
     String ref_for(i64 node_id) const;
     Optional<i64> node_id_for_ref(StringView) const;
     static constexpr i64 id_of_no_node = -1;

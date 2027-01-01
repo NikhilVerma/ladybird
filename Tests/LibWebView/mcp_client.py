@@ -37,13 +37,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        # Sends the browser on to the URL after "to=", as a site that redirects does.
+        # The test server redirects the browser to the URL after "to=".
         if self.path.startswith("/redirect?to="):
             self.send_response(302)
             self.send_header("Location", urllib.parse.unquote(self.path.split("=", 1)[1]))
             self.end_headers()
             return
-        # Sets one cookie that scripts can read and one that they cannot.
+        # The server sets two cookies. Scripts can read only one of them.
         if self.path.startswith("/set-cookies"):
             body = b"<!doctype html><title>Cookies</title><h1>Cookies set</h1>"
             self.send_response(200)

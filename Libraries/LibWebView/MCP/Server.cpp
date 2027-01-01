@@ -80,8 +80,8 @@ static JsonObject capabilities()
     return capabilities;
 }
 
-// Checks the arguments of a call against the schema the tool declares: every argument must be one the tool takes and
-// of the type it says, and the required ones must be there. Returns what is wrong, in words for the agent.
+// The server checks that the tool schema accepts each argument and its type and that the call includes every required
+// argument. It returns an explanation of any error to the agent.
 static Optional<String> validate_arguments(Tool const& tool, JsonObject const& arguments)
 {
     auto schema = MUST(JsonValue::from_string(tool.input_schema));
@@ -202,8 +202,8 @@ private:
         return {};
     }
 
-    // Handles the whole lines that have arrived, a bounded number at a time, so that one client cannot keep the
-    // browser's event loop to itself.
+    // The server processes a limited number of complete lines at a time so one client cannot monopolize the browser
+    // event loop.
     void handle_buffered_lines()
     {
         size_t handled = 0;
@@ -307,7 +307,7 @@ private:
             is_modern = true;
         }
 
-        // NB: The name is the client's own word for itself. It is shown to the user, and trusted for nothing.
+        // NB: The client chooses its own name. The browser displays the name to the user but never trusts it.
         if (auto client = params.get_object("clientInfo"sv); client.has_value()) {
             if (auto name = client->get_string("name"sv); name.has_value()) {
                 StringBuilder plain_name;
@@ -644,9 +644,9 @@ bool Server::is_listening()
     return !!the_server();
 }
 
-// NB: The bridge is built next to the browser. Where that is depends on how the browser was built and started: in
-//     the same directory, in the bin directory beside the one with the browser's helper programs, or, for the
-//     application bundle of macOS, in the directory that the bundle itself is in.
+// NB: The build places the bridge near the browser. The build layout and launch method determine where to look. The
+//     bridge can reside in the browser directory, in the bin directory beside the browser helper directory, or on
+//     macOS in the directory that contains the application bundle.
 static ByteString bridge_path()
 {
     auto executable = Core::System::current_executable_path();
@@ -705,8 +705,8 @@ Vector<String> Server::client_names() const
 
 ErrorOr<NonnullOwnPtr<Server>> Server::create(ByteString socket_path, Permissions permissions)
 {
-    // NB: Whoever can connect can drive the browser as the user. So the socket goes in a directory that only the user
-    //     can put files in, and the default one is made for it alone.
+    // NB: Anyone who can connect can control the browser as the user. Only the user may create files in the socket
+    //     directory. By default, the browser creates a dedicated directory for the socket.
     auto directory = LexicalPath { socket_path }.parent().string();
     if (auto default_directory = default_socket_directory(); !default_directory.is_error() && default_directory.value() == directory) {
         if (::mkdir(directory.characters(), 0700) < 0 && errno != EEXIST)

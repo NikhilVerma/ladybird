@@ -137,7 +137,8 @@ def test_sites(args, origin, blocked_origin):
             answer, images = client.call(tool, expect_error=True, tab=tab, **arguments)
             assert "blocked" in answer and not images, (tool, answer)
             shows_nothing_of_the_blocked_site(answer)
-            # A call that names no tab means this one, as the tab used last, and is refused the same.
+            # The client last used this tab, so a call without a tab argument targets it and the browser rejects the
+            # call too.
             answer, images = client.call(tool, expect_error=True, **arguments)
             assert not images, tool
             shows_nothing_of_the_blocked_site(answer)
@@ -204,7 +205,7 @@ def test_cookies(args, origin, other_origin):
         client.text("navigate", url=origin + "/set-cookies")
         listed = client.text("cookies", action="list")
         assert "seen=plain-value-17" in listed and "1 cookie of 127.0.0.1" in listed, listed
-        # A cookie that scripts cannot read is not shown, and neither is one of another site.
+        # The browser hides cookies that scripts cannot read and cookies from other sites.
         assert "session=" not in listed and "secret-login-9931" not in listed, listed
         assert "elsewhere" not in listed and "other-site-value-55" not in listed, listed
         assert "seen=plain-value-17" in client.text("cookies", action="get", name="seen")
@@ -212,7 +213,7 @@ def test_cookies(args, origin, other_origin):
             answer = client.text("cookies", action="get", name=name, expect_error=True)
             assert "secret-login-9931" not in answer and "other-site-value-55" not in answer, answer
 
-        # Nor can it be replaced or deleted.
+        # The agent cannot replace or delete the HttpOnly cookie or delete the cookie from another site.
         answer = client.text("cookies", action="set", name="session", value="stolen", expect_error=True)
         assert "did not store" in answer, answer
         client.text("cookies", action="delete", name="session", expect_error=True)
@@ -232,7 +233,7 @@ def test_cookies(args, origin, other_origin):
         assert "deleted 1 cookie" in client.text("cookies", action="delete", name="mine")
         assert "mine" not in client.text("cookies", action="list")
 
-        # A long value is cut.
+        # The browser truncates a long cookie value.
         client.text("cookies", action="set", name="long", value="v" * 3000)
         listed = client.text("cookies", action="list")
         assert "(3000 bytes in all)" in listed and "v" * 2001 not in listed, listed[:300]

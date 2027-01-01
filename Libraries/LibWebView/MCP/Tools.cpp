@@ -471,8 +471,8 @@ void wait_for_load(ViewImplementation& view, AK::Duration timeout, Function<void
     waiter->start(view);
 }
 
-// Starts a navigation in the tab and waits for its load to finish. Then answers with the default snapshot of the page
-// for a client that may read pages, and with no more than how the load went for one that may not.
+// The tool starts navigation in the tab and waits for the load to finish. Clients with read access receive the
+// default page snapshot. Other clients receive only the load status.
 enum class ReadAfterLoad : u8 {
     No,
     Yes,
@@ -496,14 +496,14 @@ static void navigate_and_read(Session& session, ViewImplementation& view, Functi
         if (outcome == LoadOutcome::NothingLoaded)
             notes.appendff("{}--- no new page loaded ---", notes.is_empty() ? ""sv : "\n"sv);
 
-        // NB: A load can end somewhere other than where it was sent: a redirect decides that, not the agent. So the
-        //     site is judged where the tab is now, and nothing of a blocked one goes back, not even its address.
+        // NB: A redirect can override the destination the agent requested. The tool checks the final site and
+        //     withholds all details of a blocked site, including its address.
         if (is_tab_blocked_by_user(server, *view)) {
             server.did_strand_tab(view->view_id());
             on_complete(ToolResult::error(MUST(String::formatted("{} ended on a site that the user has blocked for agents, so nothing of it is shown. Navigate somewhere else", tab_id(*view)))));
             return;
         }
-        // NB: That a load failed is what the browser says, not the page. The error page itself is not read.
+        // NB: The browser reports the load failure. The tool does not read the error page.
         if (is_tab_with_failed_load(server, *view)) {
             if (server.permissions().allows(Permissions::Tier::Read))
                 on_complete(ToolResult::error(MUST(String::formatted("could not load {}: the browser shows its error page. Navigate somewhere else", PageMirror::url_for_agents(view->url())))));
@@ -559,7 +559,7 @@ static Optional<ViewImplementation&> open_tab(Session& session)
     return view;
 }
 
-// Closes the tab as the UI does once its pages may close.
+// The tool follows the UI procedure to close the tab once its pages allow closure.
 static void close_tab(ViewImplementation& view)
 {
     auto weak_view = view.make_weak_ptr();
@@ -620,7 +620,7 @@ static void run_page_read(Session& session, JsonObject const& arguments, ToolCom
     Optional<String> scope_ref;
     if (auto scope = arguments.get_string("scope"sv); scope.has_value()) {
         scope_ref = *scope;
-        // A part of the page is asked for by name, wherever it is.
+        // The caller names a part of the page regardless of its location.
         options.region = SnapshotOptions::Region::Page;
     }
     if (auto region = arguments.get_string("region"sv); region.has_value()) {
@@ -660,7 +660,7 @@ static void run_page_find(Session& session, JsonObject const& arguments, ToolCom
     });
 }
 
-// Makes the bitmap as wide as asked by averaging the pixels that each new pixel covers.
+// The resampler scales the bitmap to the requested width. Each output pixel averages the source pixels it covers.
 static ErrorOr<NonnullRefPtr<Gfx::Bitmap>> downscale(Gfx::Bitmap const& source, int width)
 {
     auto height = max(1, static_cast<int>(static_cast<i64>(source.height()) * width / source.width()));
@@ -753,7 +753,7 @@ static void run_screenshot(Session& session, JsonObject const& arguments, ToolCo
     auto pending = adopt_ref(*new Pending);
     pending->on_complete = move(on_complete);
     pending->session = session.make_weak_ptr();
-    // NB: The slot is given back when the screenshot ends, whether or not the client that asked is still there.
+    // NB: The browser releases the slot when the screenshot finishes, even if the client has disconnected.
     pending->slots = server.screenshot_slots();
     ++pending->slots->under_way;
     auto finish = [pending](ToolResult result) {
@@ -768,8 +768,8 @@ static void run_screenshot(Session& session, JsonObject const& arguments, ToolCo
     };
 
     auto request_id = Application::the().request_screenshot(view->page(), [finish, pending, max_width, visible_size, tab = tab_id(*view), view_id = view->view_id(), document = document_of(*view)](Optional<Gfx::ShareableBitmap> screenshot) {
-        // NB: The picture is of whatever the tab showed when it was painted. Only a picture of the document that the
-        //     call was for, in a tab that agents may still see, goes to the client.
+        // NB: The screenshot captures what the tab displayed at paint time. The client receives it only if it shows
+        //     the requested document and agents still have access to the tab.
         auto view = ViewImplementation::find_view_by_id(view_id);
         if (!pending->session || !view.has_value() || !is_tab_visible_to_agents(pending->session->server(), *view) || document_of(*view) != document)
             return finish(ToolResult::error("the tab went to another page while the screenshot was taken: call screenshot again"_string));

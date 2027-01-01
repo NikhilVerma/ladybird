@@ -81,7 +81,7 @@ struct Tool {
     void (*run)(Session&, JsonObject const& arguments, ToolCompletion);
 };
 
-// Every tool, whatever is allowed. The server lists and runs only the tools whose tier it allows.
+// The registry includes every tool. The server lists and runs only tools in tiers it permits.
 ReadonlySpan<Tool> all_tools();
 Tool const* find_tool(StringView name);
 
@@ -105,18 +105,17 @@ bool is_tab_visible_to_agents(Server&, ViewImplementation const&);
 bool may_use_site_of(Server&, URL::URL const&);
 // Whether the tab shows a website that the user keeps agents out of.
 bool is_tab_blocked_by_user(Server&, ViewImplementation const&);
-// The tab that a call means: the one its `tab` argument names, else the one the client used last, else the active one.
-// Answers the call with an error and returns nothing when there is no such tab, or the agent may not use it.
+// The resolver uses the explicit `tab` argument, otherwise the last tab the client used, otherwise the active tab. If
+// the tab does not exist or the agent lacks access, the resolver sends an error and returns no tab.
 Optional<ViewImplementation&> resolve_tab(Session&, JsonObject const& arguments, ToolCompletion&);
-// The node that a ref such as "e12" names in the tree the mirror holds. Answers the call with an error and returns
-// nothing when the ref is malformed or its node is gone.
+// The resolver looks up a ref such as "e12" in the current mirror tree. If the ref has invalid syntax or its node has
+// disappeared, the resolver sends an error and returns no node ID.
 Optional<i64> resolve_ref(PageMirror const&, StringView ref, ToolCompletion&);
 
-// Fetches a fresh tree for the tab, then answers with its snapshot.
-// A scope given as a ref is resolved against that fresh tree.
-// A page often fills itself in right after it loads, or right after something was done to it. The read waits a
-// little for the page to go quiet, and says so when the page still changes after that. `just_loaded` is for a caller
-// that has just seen a load finish: the wait then starts from the first tree the page sends.
+// The reader fetches a fresh tree for the tab, resolves any scope ref against it, and returns a snapshot. Pages often
+// update just after a load or an action. The reader waits briefly for updates to stop and reports if the page keeps
+// changing. Callers that just saw a load finish set `just_loaded` so the wait starts when the page sends its first
+// tree.
 void read_page(Session&, ViewImplementation&, SnapshotOptions, ToolCompletion, Optional<String> note = {}, Optional<String> scope_ref = {}, bool just_loaded = false);
 
 // Waits for a load that the caller is about to start in the view. Create it first, so that it sees the load start.
