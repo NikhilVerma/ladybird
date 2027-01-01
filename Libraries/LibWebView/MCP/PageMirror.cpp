@@ -126,14 +126,17 @@ static bool is_block(AccessibilityNodeData const& node)
     return !node.display.is_empty() && !node.display.starts_with("inline"sv) && node.display != "contents"sv;
 }
 
-// NB: A node's ID is its DOM node's, which starts with a number for its process that every node of a document shares.
-//     A ref leaves that number out when it is the root's, which keeps refs short.
+// NB: A node's ID is its DOM node's: a number in the low 32 bits, under a prefix in the high bits. The nodes of a
+//     document often share the root's prefix, but not always: on some pages every node but the root has another. A
+//     ref prints the low number, and the prefix after a `p` when it is not the root's: e12, e743p1.
 static constexpr i64 node_id_prefix_mask = ~static_cast<i64>(NumericLimits<u32>::max());
 
 static String ref_for_node(AccessibilityTreeManager const& tree, i64 node_id)
 {
     if (!tree.is_empty() && (node_id & node_id_prefix_mask) == (tree.root_id() & node_id_prefix_mask))
         return MUST(String::formatted("e{}", node_id & ~node_id_prefix_mask));
+    if (node_id >= 0)
+        return MUST(String::formatted("e{}p{}", node_id & ~node_id_prefix_mask, node_id >> 32));
     return MUST(String::formatted("e{}", node_id));
 }
 
@@ -223,6 +226,9 @@ public:
             return collapse_whitespace(node.name, longest_name_in_code_points);
         if (!is_actionable(node) && node.heading_level == 0 && !is_announcement(node))
             return {};
+        // NB: The text inside a select is the text of all its options, which names nothing.
+        if (is_select(node))
+            return {};
         StringBuilder text;
         collect_text(node, text);
         return collapse_whitespace(text.string_view(), longest_name_from_content_in_code_points);
@@ -241,6 +247,13 @@ public:
             builder.appendff(" {}", quoted(name));
         if (always_with_ref || has_ref(node))
             builder.appendff(" [{}]", ref_for_node(m_tree, node.id));
+        // A control without a name is told apart by the text around it: the label of a checkbox in a list row, or
+        // the title next to an icon link.
+        // NB: The full mode prints that text itself.
+        if (name.is_empty() && m_options.mode == SnapshotOptions::Mode::Interactive && is_actionable(node)) {
+            if (auto nearby = nearby_text(node); !nearby.is_empty())
+                builder.appendff(" near={}", quoted(nearby));
+        }
 
         auto const& details = *node.details;
         if (node.is_password) {
@@ -250,6 +263,10 @@ public:
             builder.appendff(" value={}", quoted(collapse_whitespace(details.value, longest_name_in_code_points)));
         } else if (details.value_numeric.has_value()) {
             builder.appendff(" value={}", *details.value_numeric);
+        } else if (is_select(node)) {
+            // A select without a value of its own shows the option that is chosen.
+            if (auto const* option = selected_option(node); option && !option->name.is_empty())
+                builder.appendff(" value={}", quoted(collapse_whitespace(option->name, longest_name_from_content_in_code_points)));
         }
         if (node.role == "combobox"sv || node.role == "listbox"sv) {
             if (auto options = count_options(node); options > 0)
@@ -396,9 +413,9 @@ private:
             m_text_is_broken = true;
         }
 
-        auto is_select = node->role == "combobox"sv || node->role == "listbox"sv;
+        auto in_select = is_select(*node);
         auto is_heading = node->heading_level > 0;
-        if (is_select)
+        if (in_select)
             ++m_select_depth;
         if (is_heading)
             m_heading_level = node->heading_level;
@@ -407,7 +424,7 @@ private:
             for (auto child_id : node->child_ids)
                 visit(child_id, print ? depth + 1 : depth, print ? name : parent_name, false);
         }
-        if (is_select)
+        if (in_select)
             --m_select_depth;
         if (is_heading)
             m_heading_level = 0;
@@ -456,6 +473,65 @@ private:
                 text.append(' ');
             } else {
                 collect_text(*child, text);
+            }
+        }
+    }
+
+    static bool is_select(AccessibilityNodeData const& node)
+    {
+        return node.role == "combobox"sv || node.role == "listbox"sv;
+    }
+
+    AccessibilityNodeData const* selected_option(AccessibilityNodeData const& node) const
+    {
+        for (auto child_id : node.child_ids) {
+            auto const* child = m_tree.node(child_id);
+            if (!child)
+                continue;
+            if (child->role == "option"sv) {
+                if (child->is_selected)
+                    return child;
+            } else if (auto const* option = selected_option(*child)) {
+                return option;
+            }
+        }
+        return nullptr;
+    }
+
+    // The text around a node, for a node that has no name: the text of the nearest ancestor that has a little text
+    // beside the node. An ancestor with a lot of text is a part of the page, and says nothing of the node.
+    String nearby_text(AccessibilityNodeData const& node) const
+    {
+        static constexpr size_t most_ancestors = 3;
+        auto const* skipped = &node;
+        size_t ancestors_seen = 0;
+        for (auto const* ancestor = m_tree.node(node.parent_id); ancestor && ancestor->id != m_tree.root_id() && ancestors_seen < most_ancestors; ancestor = m_tree.node(ancestor->parent_id), ++ancestors_seen) {
+            StringBuilder text;
+            collect_nearby_text(*ancestor, skipped->id, text);
+            auto collapsed = collapse_whitespace(text.string_view());
+            if (collapsed.code_points().length() > longest_name_from_content_in_code_points)
+                return {};
+            if (!collapsed.is_empty())
+                return collapsed;
+            skipped = ancestor;
+        }
+        return {};
+    }
+
+    void collect_nearby_text(AccessibilityNodeData const& node, i64 skipped_id, StringBuilder& text) const
+    {
+        if (node.is_password || is_select(node) || text.length() > longest_name_from_content_in_code_points * 4)
+            return;
+        for (auto child_id : node.child_ids) {
+            auto const* child = m_tree.node(child_id);
+            // NB: Another control beside the node has a line of its own.
+            if (!child || child->id == skipped_id || has_actionable_role(*child))
+                continue;
+            if (is_text_leaf(*child) || !child->name.is_empty()) {
+                text.append(child->name);
+                text.append(' ');
+            } else {
+                collect_nearby_text(*child, skipped_id, text);
             }
         }
     }
@@ -632,6 +708,13 @@ Optional<i64> PageMirror::node_id_for_ref(StringView ref) const
         ref = ref.substring_view(1, ref.length() - 2);
     if (!ref.starts_with('e'))
         return {};
+    if (auto separator = ref.find('p'); separator.has_value()) {
+        auto number = ref.substring_view(1, *separator - 1).to_number<u32>();
+        auto prefix = ref.substring_view(*separator + 1).to_number<u32>();
+        if (!number.has_value() || !prefix.has_value() || *prefix > static_cast<u32>(NumericLimits<i32>::max()))
+            return {};
+        return (static_cast<i64>(*prefix) << 32) | *number;
+    }
     auto number = ref.substring_view(1).to_number<i64>();
     if (!number.has_value() || *number < 0)
         return {};

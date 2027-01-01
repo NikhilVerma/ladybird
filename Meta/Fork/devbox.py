@@ -7,6 +7,7 @@ The laptop stays cool: sources sync to a cloud sandbox, which builds and tests t
   devbox.py up                 Start the sandbox (from the last snapshot, if any).
   devbox.py sync               Send the working tree (tracked and untracked files) to the sandbox.
   devbox.py sh '<command>'     Run a shell command in /work/ladybird and stream its output.
+  devbox.py shi '<command>'    The same in a PID namespace of its own, for commands that start a browser.
   devbox.py build [target]     sync, then build.
   devbox.py snapshot           Save the sandbox disk, so that the next 'up' starts from it.
   devbox.py get <remote> <local>   Copy a file from the sandbox.
@@ -37,6 +38,7 @@ SYNC_REF = f"refs/devbox/sync-{SANDBOX_NAME}"
 CI_IMAGE = "ghcr.io/ladybirdbrowser/ladybird-ci:2026.12.28"
 UPSTREAM = "https://github.com/LadybirdBrowser/ladybird.git"
 REMOTE_ROOT = "/work/ladybird"
+GVISOR_SHIM = "/usr/local/lib/gvisor_shim.so"
 REPO = Path(__file__).resolve().parents[2]
 STATE_FILE = Path.home() / ".cache" / "ladybird-devbox.json"
 
@@ -108,7 +110,15 @@ def up():
     return sandbox
 
 
-def run(sandbox, command: str, check: bool = True, quiet: bool = False) -> int:
+def run(sandbox, command: str, check: bool = True, quiet: bool = False, isolate: bool = False) -> int:
+    # A browser that exits takes the sandbox with it, unless nothing it does at exit can reach the sandbox's own
+    # init: in a PID namespace of its own, the command sees (and can signal) only its own processes. The sandbox lets
+    # only a user namespace make one, and that one maps the same user.
+    isolation = (
+        ("unshare", "--user", "--map-user=dev", "--map-group=dev", "--pid", "--fork", "--mount-proc", "--kill-child")
+        if isolate
+        else ()
+    )
     process = sandbox.exec(
         "runuser",
         "-u",
@@ -118,6 +128,7 @@ def run(sandbox, command: str, check: bool = True, quiet: bool = False) -> int:
         # own processes, which ends the sandbox.
         "setsid",
         "--wait",
+        *isolation,
         "bash",
         "-c",
         f"{ENVIRONMENT} cd {REMOTE_ROOT} 2>/dev/null || cd /work; {command}",
@@ -174,6 +185,26 @@ def sync(sandbox) -> None:
         f"git fetch --quiet /tmp/sync.bundle {SYNC_REF} && git checkout --quiet --force --detach FETCH_HEAD "
         "&& git clean -fdq -e Build && git log -1 --format='synced %h'",
     )
+    install_gvisor_shim(sandbox)
+
+
+def install_gvisor_shim(sandbox) -> None:
+    """Makes the sandbox's kernel (gVisor) behave as Linux where the browser needs it to: see gvisor_shim.c.
+
+    The browser starts its helpers with a short list of environment variables, so LD_PRELOAD would not reach them:
+    the shim is preloaded into every process of the sandbox instead.
+    """
+    source = f"{REMOTE_ROOT}/Meta/Fork/gvisor_shim.c"
+    process = sandbox.exec(
+        "bash",
+        "-c",
+        f"test {GVISOR_SHIM} -nt {source} && exit 0; "
+        # NB: Every new process loads the file, so it is replaced in one step.
+        f"clang -shared -fPIC -O2 -o {GVISOR_SHIM}.new {source} && mv {GVISOR_SHIM}.new {GVISOR_SHIM} "
+        f"&& echo {GVISOR_SHIM} > /etc/ld.so.preload",
+    )
+    if process.wait() != 0:
+        print(f"Could not install the gVisor shim: {process.stderr.read()}", file=sys.stderr)
 
 
 def put(sandbox, data: bytes, remote_path: str) -> None:
@@ -240,6 +271,8 @@ def main() -> None:
         sync(sandbox)
     elif command == "sh":
         run(sandbox, " ".join(arguments))
+    elif command == "shi":
+        run(sandbox, " ".join(arguments), isolate=True)
     elif command == "build":
         sync(sandbox)
         target = " ".join(arguments)

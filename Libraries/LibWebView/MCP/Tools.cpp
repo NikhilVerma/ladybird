@@ -709,7 +709,8 @@ ReadonlySpan<Tool> all_tools()
         Vector<Tool> tools;
         append_read_tools(tools);
         append_navigate_tools(tools);
-        // NB: The interact and privileged tiers go here: append_interact_tools(tools), append_privileged_tools(tools).
+        append_interact_tools(tools);
+        append_privileged_tools(tools);
         return tools;
     }();
     return *tools;
